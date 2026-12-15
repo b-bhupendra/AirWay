@@ -1,0 +1,210 @@
+import type { GlobalStanding, LeaderboardEntry, PilotProfileData, PilotRankTitle } from './ranking';
+import type { GameMode, PilotGrade, ScoreBreakdown } from './types';
+
+export interface GoEvaluationResult {
+  callsign: string;
+  mode: GameMode;
+  combatScore: number;
+  survivingBonus: number;
+  finalScore: number;
+  grade: PilotGrade;
+  rankTitle: PilotRankTitle;
+  verified: boolean;
+}
+
+export interface GoSubmitResult {
+  evaluation: GoEvaluationResult;
+  standing: GlobalStanding;
+  profile: PilotProfileData;
+}
+
+// Circuit-breaker cache prevents repeated timeout stalls when running Next.js standalone without Go.
+const PROBE_TTL_MS = 30_000;
+let lastProbeAt = 0;
+let goReachable = false;
+let probePromise: Promise<boolean> | null = null;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 800
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal, cache: 'no-store' });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function isGoEngineAvailable(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const now = Date.now();
+  if (now - lastProbeAt < PROBE_TTL_MS) {
+    return goReachable;
+  }
+  if (probePromise) return probePromise;
+
+  probePromise = (async () => {
+    try {
+      const res = await fetchWithTimeout('/api/go/health', { method: 'GET' }, 450);
+      if (res.ok) {
+        const data = (await res.json()) as { service?: string };
+        goReachable = data?.service === 'airway-go-backend';
+      } else {
+        goReachable = false;
+      }
+    } catch {
+      goReachable = false;
+    } finally {
+      lastProbeAt = Date.now();
+      probePromise = null;
+    }
+    return goReachable;
+  })();
+
+  return probePromise;
+}
+
+function buildEvaluationPayload(callsign: string, mode: GameMode, breakdown: ScoreBreakdown) {
+  return {
+    callsign,
+    mode,
+    outcome: breakdown.outcome,
+    enemiesKilled: Math.max(0, Math.round(breakdown.enemiesKilled)),
+    tanksDestroyed: Math.max(0, Math.round(breakdown.tanksDestroyed)),
+    bunkersDestroyed: Math.max(0, Math.round(breakdown.bunkersDestroyed)),
+    bombsDropped: Math.max(0, Math.round(breakdown.bombsDropped)),
+    bombDirectHits: Math.max(0, Math.round(breakdown.bombDirectHits)),
+    enemyByFriendly: Math.max(0, Math.round(breakdown.enemyByFriendly)),
+    grazeCount: Math.max(0, Math.round(breakdown.grazeCount)),
+    bulletsCanceled: Math.max(0, Math.round(breakdown.bulletsCanceled)),
+    maxCombo: Math.max(0, Math.round(breakdown.maxCombo)),
+    friendlyFireCount: Math.max(0, Math.round(breakdown.friendlyFireCount)),
+    bulletsFired: Math.max(0, Math.round(breakdown.bulletsFired)),
+    elapsedSeconds: Math.max(0, Math.round(breakdown.elapsedSeconds)),
+    survivingFriendlies: Math.max(0, Math.round(breakdown.survivingFriendlies)),
+    sectorsCleared: Math.max(0, Math.round(breakdown.sectorsCleared)),
+  };
+}
+
+export async function evaluateSortieWithGo(
+  callsign: string,
+  mode: GameMode,
+  breakdown: ScoreBreakdown
+): Promise<GoEvaluationResult | null> {
+  if (!(await isGoEngineAvailable())) return null;
+  try {
+    const res = await fetchWithTimeout('/api/go/sortie/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildEvaluationPayload(callsign, mode, breakdown)),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as GoEvaluationResult;
+  } catch {
+    goReachable = false;
+    lastProbeAt = Date.now();
+    return null;
+  }
+}
+
+export async function submitSortieToGo(
+  uid: string,
+  callsign: string,
+  mode: GameMode,
+  breakdown: ScoreBreakdown
+): Promise<GoSubmitResult | null> {
+  if (!(await isGoEngineAvailable())) return null;
+  try {
+    const res = await fetchWithTimeout('/api/go/leaderboard/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uid,
+        ...buildEvaluationPayload(callsign, mode, breakdown),
+      }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as GoSubmitResult;
+  } catch {
+    goReachable = false;
+    lastProbeAt = Date.now();
+    return null;
+  }
+}
+
+export async function fetchGoLeaderboard(
+  mode: GameMode,
+  topN = 50
+): Promise<LeaderboardEntry[] | null> {
+  if (!(await isGoEngineAvailable())) return null;
+  try {
+    const res = await fetchWithTimeout(
+      `/api/go/leaderboard?mode=${encodeURIComponent(mode)}&limit=${Math.min(100, Math.max(1, topN))}`
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { entries?: LeaderboardEntry[] };
+    return Array.isArray(data.entries) ? data.entries : null;
+  } catch {
+    goReachable = false;
+    lastProbeAt = Date.now();
+    return null;
+  }
+}
+
+export async function fetchGoStanding(
+  mode: GameMode,
+  score: number
+): Promise<GlobalStanding | null> {
+  if (!(await isGoEngineAvailable())) return null;
+  try {
+    const res = await fetchWithTimeout('/api/go/leaderboard/standing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, score: Math.round(score) }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as GlobalStanding;
+  } catch {
+    goReachable = false;
+    lastProbeAt = Date.now();
+    return null;
+  }
+}
+
+export async function syncCallsignToGo(uid: string, callsign: string): Promise<boolean> {
+  if (!(await isGoEngineAvailable())) return false;
+  try {
+    const res = await fetchWithTimeout('/api/go/pilot/callsign', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid, callsign }),
+    });
+    return res.ok;
+  } catch {
+    goReachable = false;
+    lastProbeAt = Date.now();
+    return false;
+  }
+}
+
+export async function fetchGoTerrainChunk(zCenter: number): Promise<Float32Array | null> {
+  if (!(await isGoEngineAvailable())) return null;
+  try {
+    const res = await fetchWithTimeout(
+      `/api/go/terrain/chunk?zCenter=${encodeURIComponent(zCenter.toFixed(2))}`,
+      { method: 'GET' },
+      600
+    );
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength % 16 !== 0) return null;
+    return new Float32Array(buf);
+  } catch {
+    goReachable = false;
+    lastProbeAt = Date.now();
+    return null;
+  }
+}

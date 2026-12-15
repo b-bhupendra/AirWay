@@ -11,9 +11,11 @@ import {
   Tank3DModel,
   WarthogModel,
 } from './models3d';
+import { fetchGoTerrainChunk } from './goClient';
 import { computeMissionGrade } from './ranking';
 import { getHighScore, saveHighScore } from './storage';
 import {
+  applyGoTerrainChunkBuffer,
   CHUNK_LENGTH,
   createCanyonChunkGeometry,
   createDesertTerrainTextures,
@@ -236,6 +238,8 @@ export class Warthog3DEngine {
   // Scrolling sculpted canyon chunks (3 chunks seamlessly recycled ahead of camera)
   private canyonChunks: THREE.Mesh[] = [];
   private chunkCenters: number[] = [];
+  private goChunkCache = new Map<number, Float32Array>();
+  private goChunkPending = new Set<number>();
 
   // Extraction line + sector markers group
   private markersGroup: THREE.Group;
@@ -959,12 +963,13 @@ export class Warthog3DEngine {
     this.clearShockwaves();
     this.clearMarkers();
 
-    // Reset sculpted canyon chunks cleanly to start at Z=0
+    // Reset sculpted canyon chunks cleanly to start at Z=0 & warm Go binary lookahead cache
     for (let i = 0; i < this.canyonChunks.length; i++) {
       const zc = 40 - i * CHUNK_LENGTH;
       this.chunkCenters[i] = zc;
-      populateCanyonChunk(this.canyonChunks[i], zc);
+      this.applyCanyonChunk(this.canyonChunks[i], zc);
     }
+    this.prefetchGoChunk(40 - this.canyonChunks.length * CHUNK_LENGTH);
 
     // Build Sector Extraction Finish Line strip for 8-Sector Sortie
     if (mode === 'sortie') {
@@ -1545,13 +1550,39 @@ export class Warthog3DEngine {
     }
   }
 
+  private applyCanyonChunk(mesh: THREE.Mesh, zCenter: number): void {
+    const cached = this.goChunkCache.get(zCenter);
+    if (cached && applyGoTerrainChunkBuffer(mesh, zCenter, cached)) {
+      this.goChunkCache.delete(zCenter);
+      return;
+    }
+    populateCanyonChunk(mesh, zCenter);
+  }
+
+  private prefetchGoChunk(zCenter: number): void {
+    if (this.disposed || this.goChunkCache.has(zCenter) || this.goChunkPending.has(zCenter)) {
+      return;
+    }
+    this.goChunkPending.add(zCenter);
+    void fetchGoTerrainChunk(zCenter).then((buf) => {
+      this.goChunkPending.delete(zCenter);
+      if (!buf || this.disposed) return;
+      if (this.goChunkCache.size >= 6) {
+        const oldestKey = this.goChunkCache.keys().next().value;
+        if (oldestKey !== undefined) this.goChunkCache.delete(oldestKey);
+      }
+      this.goChunkCache.set(zCenter, buf);
+    });
+  }
+
   private recycleCanyonChunks(): void {
     for (let i = 0; i < this.canyonChunks.length; i++) {
       if (this.chunkCenters[i] - CHUNK_LENGTH / 2 > this.cameraZ + 55) {
         const minZ = Math.min(...this.chunkCenters);
         const nextZ = minZ - CHUNK_LENGTH;
         this.chunkCenters[i] = nextZ;
-        populateCanyonChunk(this.canyonChunks[i], nextZ);
+        this.applyCanyonChunk(this.canyonChunks[i], nextZ);
+        this.prefetchGoChunk(nextZ - CHUNK_LENGTH);
       }
     }
   }

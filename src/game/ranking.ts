@@ -15,6 +15,12 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  fetchGoLeaderboard,
+  fetchGoStanding,
+  submitSortieToGo,
+  syncCallsignToGo,
+} from './goClient';
 import { GameMode, PilotGrade, ScoreBreakdown } from './types';
 
 export type PilotRankTitle =
@@ -159,6 +165,8 @@ export async function fetchGlobalLeaderboard(
       };
     });
   } catch (error) {
+    const goRows = await fetchGoLeaderboard(mode, topN);
+    if (goRows) return goRows;
     handleFirestoreError(error, OperationType.LIST, colName);
   }
 }
@@ -233,6 +241,9 @@ export async function updatePilotCallsignEverywhere(
     }
   }
 
+  // Mirror callsign update to the Go ranking engine when available
+  void syncCallsignToGo(user.uid, callsign);
+
   return callsign;
 }
 
@@ -271,7 +282,12 @@ export async function computeGlobalStanding(
     }
   }
 
-  // Unauthenticated estimate against cached Top 50 standings
+  // Unauthenticated estimate: prefer Go O(log N) binary-search engine when online, fallback to cached Top 50
+  const goStanding = await fetchGoStanding(mode, roundedScore);
+  if (goStanding && goStanding.totalPlayers > 1) {
+    return goStanding;
+  }
+
   const entries =
     fallbackTopEntries.length > 0 ? fallbackTopEntries : await fetchGlobalLeaderboard(mode, 50);
   const higherCount = entries.filter((e) => e.score > roundedScore).length;
@@ -298,7 +314,12 @@ export async function submitSortieScore(
 
   const colName = leaderboardCollectionName(mode);
   const lbRef = doc(db, colName, user.uid);
-  const roundedScore = Math.max(-50000, Math.min(5000000, Math.round(breakdown.finalScore)));
+
+  // Authoritatively verify score & mirror sortie to Go high-performance engine when available
+  const goResult = await submitSortieToGo(user.uid, callsign, mode, breakdown);
+  const verifiedScore = goResult ? goResult.evaluation.finalScore : breakdown.finalScore;
+  const verifiedGrade = goResult ? goResult.evaluation.grade : breakdown.grade;
+  const roundedScore = Math.max(-50000, Math.min(5000000, Math.round(verifiedScore)));
 
   let isPersonalBest = true;
 
@@ -311,7 +332,7 @@ export async function submitSortieScore(
         callsign,
         mode,
         score: roundedScore,
-        grade: breakdown.grade,
+        grade: verifiedGrade,
         bunkersDestroyed: Math.max(0, Math.round(breakdown.bunkersDestroyed)),
         tanksDestroyed: Math.max(0, Math.round(breakdown.tanksDestroyed)),
         enemiesKilled: Math.max(0, Math.round(breakdown.enemiesKilled)),
@@ -328,7 +349,7 @@ export async function submitSortieScore(
         await updateDoc(lbRef, {
           callsign,
           score: roundedScore,
-          grade: breakdown.grade,
+          grade: verifiedGrade,
           bunkersDestroyed: Math.max(0, Math.round(breakdown.bunkersDestroyed)),
           tanksDestroyed: Math.max(0, Math.round(breakdown.tanksDestroyed)),
           enemiesKilled: Math.max(0, Math.round(breakdown.enemiesKilled)),

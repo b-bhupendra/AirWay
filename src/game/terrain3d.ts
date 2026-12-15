@@ -250,3 +250,32 @@ export function populateCanyonChunk(mesh: THREE.Mesh, zCenter: number): void {
   geom.computeVertexNormals();
   geom.computeBoundingSphere();
 }
+
+/**
+ * Applies a packed little-endian Float32Array [y, r, g, b, ...] streamed from the Go terrain engine
+ * directly into a Three.js canyon chunk mesh with zero intermediate object allocations.
+ */
+export function applyGoTerrainChunkBuffer(
+  mesh: THREE.Mesh,
+  zCenter: number,
+  packed: Float32Array
+): boolean {
+  const geom = mesh.geometry as THREE.PlaneGeometry;
+  const pos = geom.attributes.position as THREE.BufferAttribute;
+  const col = geom.attributes.color as THREE.BufferAttribute;
+  if (packed.length !== pos.count * 4) {
+    return false;
+  }
+
+  mesh.position.set(0, 0, zCenter);
+  for (let i = 0; i < pos.count; i++) {
+    const base = i * 4;
+    pos.setY(i, packed[base]);
+    col.setXYZ(i, packed[base + 1], packed[base + 2], packed[base + 3]);
+  }
+  pos.needsUpdate = true;
+  col.needsUpdate = true;
+  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return true;
+}
