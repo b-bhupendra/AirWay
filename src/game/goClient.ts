@@ -1,5 +1,5 @@
 import type { GlobalStanding, LeaderboardEntry, PilotProfileData, PilotRankTitle } from './ranking';
-import type { GameMode, PilotGrade, ScoreBreakdown } from './types';
+import type { GameMode, PilotGrade, ScoreBreakdown, ValidationStatus } from './types';
 
 export interface GoEvaluationResult {
   callsign: string;
@@ -12,6 +12,8 @@ export interface GoEvaluationResult {
   rankLevel?: number;
   verified: boolean;
   tokenVerified?: boolean;
+  validationStatus?: ValidationStatus;
+  submissionId?: string;
 }
 
 export interface GoSubmitResult {
@@ -134,6 +136,10 @@ function buildEvaluationPayload(callsign: string, mode: GameMode, breakdown: Sco
     finalScore: Math.max(0, Math.round(breakdown.finalScore)),
     sortieSeed: Math.max(0, Math.round(breakdown.sortieSeed ?? 0)),
     sortieToken: breakdown.sortieToken ?? null,
+    runId: breakdown.runId,
+    selectedUpgrades: Array.isArray(breakdown.selectedUpgrades)
+      ? breakdown.selectedUpgrades.slice(0, 16)
+      : [],
     actionLog: Array.isArray(breakdown.actionLog) ? breakdown.actionLog.slice(0, 120) : [],
   };
 }
@@ -160,21 +166,25 @@ export async function evaluateSortieWithGo(
 }
 
 export async function submitSortieToGo(
-  uid: string,
+  idToken: string,
   callsign: string,
   mode: GameMode,
   breakdown: ScoreBreakdown
 ): Promise<GoSubmitResult | null> {
-  if (!(await isGoEngineAvailable())) return null;
+  if (!idToken || !(await isGoEngineAvailable())) return null;
   try {
-    const res = await fetchWithTimeout('/api/go/leaderboard/submit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        uid,
-        ...buildEvaluationPayload(callsign, mode, breakdown),
-      }),
-    });
+    const res = await fetchWithTimeout(
+      '/api/go/leaderboard/submit',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(buildEvaluationPayload(callsign, mode, breakdown)),
+      },
+      2500
+    );
     if (!res.ok) return null;
     return (await res.json()) as GoSubmitResult;
   } catch {
@@ -223,14 +233,21 @@ export async function fetchGoStanding(
   }
 }
 
-export async function syncCallsignToGo(uid: string, callsign: string): Promise<boolean> {
-  if (!(await isGoEngineAvailable())) return false;
+export async function syncCallsignToGo(idToken: string, callsign: string): Promise<boolean> {
+  if (!idToken || !(await isGoEngineAvailable())) return false;
   try {
-    const res = await fetchWithTimeout('/api/go/pilot/callsign', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ uid, callsign }),
-    });
+    const res = await fetchWithTimeout(
+      '/api/go/pilot/callsign',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ callsign }),
+      },
+      2500
+    );
     return res.ok;
   } catch {
     goReachable = false;

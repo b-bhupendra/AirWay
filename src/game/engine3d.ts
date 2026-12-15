@@ -20,7 +20,16 @@ import {
   WingmanDrone3DModel,
 } from './models3d';
 import { applyCosmeticLoadoutToAssets, DEFAULT_EQUIPPED_COSMETICS } from './progression';
+import {
+  computeUpgradeModifiers,
+  rollUpgradeDraftOptions,
+  RunUpgradeModifiers,
+} from './progression/upgradeDraft';
 import { computeMissionGrade } from './ranking';
+import { EncounterDirector } from './encounters/EncounterDirector';
+import { FixedClock } from './simulation/FixedClock';
+import { SeededRandom } from './simulation/SeededRandom';
+import { SpatialHash } from './simulation/SpatialHash';
 import { getEndlessRecords, getHighScore, saveEndlessRecords, saveHighScore } from './storage';
 import {
   applyGoTerrainChunkBuffer,
@@ -38,17 +47,27 @@ import {
   ActionLogEvent,
   ActiveDirective,
   BATTLEFIELD_CONFIG,
+  BunkerRole,
   EdgeChevron,
   EquippedCosmetics,
   GameMode,
+  GameSettings,
   getComboTier,
+  GraphicsQuality,
   HudSnapshot,
+  PerfTelemetry,
+  PickupKind,
   ProjectedCallout,
+  RunUpgradeId,
+  RunUpgradeOption,
   SCORING,
   ScoreBreakdown,
   SectorMedal,
   SectorMedalRecord,
   SectorObjectiveSnapshot,
+  SoldierRole,
+  SquadState,
+  TankRole,
   ThrottleMode,
   WeaponMutationKind,
 } from './types';
@@ -102,6 +121,9 @@ interface Soldier3D {
   vx: number;
   vz: number;
   faction: 'friendly' | 'enemy';
+  role: SoldierRole;
+  squadId: number;
+  squadState: SquadState;
   alive: boolean;
   hp: number;
   facing: number;
@@ -112,6 +134,7 @@ interface Soldier3D {
 interface Tank3D {
   id: number;
   sector: number;
+  role: TankRole;
   x: number;
   z: number;
   hullAngle: number;
@@ -137,6 +160,7 @@ interface Tank3D {
 interface Bunker3D {
   id: number;
   sector: number;
+  role: BunkerRole;
   x: number;
   z: number;
   hp: number;
@@ -240,6 +264,7 @@ interface PickupOrb3D {
   x: number;
   y: number;
   z: number;
+  kind: PickupKind;
   life: number;
   maxLife: number;
 }
@@ -305,6 +330,7 @@ export interface RivalMarkerInfo {
 export interface Engine3DCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onGameOver: (breakdown: ScoreBreakdown) => void;
+  onUpgradeDraft?: (sectorCleared: number, options: RunUpgradeOption[]) => void;
   onContextLost?: (lost: boolean) => void;
 }
 
@@ -425,12 +451,47 @@ export class Warthog3DEngine {
   private sortieSeed = 1337;
   private sortieToken: string | null = null;
 
-  // Loop & lifecycle state
+  // Loop, Fixed Timestep Clock & Spatial Indexing
+  private fixedClock = new FixedClock(1 / 60, 4, 0.1);
+  private encounterDirector = new EncounterDirector(1337, PLAY_LIMIT_X, SECTOR_LEN_3D);
+  private currentPatternTitle = 'Infantry Advance';
+  private soldierHash = new SpatialHash<Soldier3D>(10);
+  private tankHash = new SpatialHash<Tank3D>(12);
+  private bunkerHash = new SpatialHash<Bunker3D>(14);
+  private depotHash = new SpatialHash<FuelDepot3D>(12);
+  private soldierQueryBuf: Soldier3D[] = [];
+  private tankQueryBuf: Tank3D[] = [];
+  private bunkerQueryBuf: Bunker3D[] = [];
+  private depotQueryBuf: FuelDepot3D[] = [];
   private frameId = 0;
   private lastTs = 0;
   private running = false;
   private paused = false;
   private disposed = false;
+
+  // Run-Specific Upgrades, Pickups, Settings & Perf Telemetry
+  private runId = '';
+  private selectedUpgrades: RunUpgradeId[] = [];
+  private upgradeMods: RunUpgradeModifiers = computeUpgradeModifiers([]);
+  private shieldTimer = 0;
+  private overdriveTimer = 0;
+  private recycledSurvivingAllies = 0;
+  private graphicsQuality: GraphicsQuality = 'balanced';
+  private particleCap = MAX_PARTICLES;
+  private perfTelemetry: PerfTelemetry = {
+    simStepMs: 0,
+    droppedSteps: 0,
+    activeSoldiers: 0,
+    activeTanks: 0,
+    activeBunkers: 0,
+    activeProjectiles: 0,
+    spatialQueries: 0,
+    spatialCandidates: 0,
+  };
+  private touchMoveX = 0;
+  private touchMoveZ = 0;
+  private touchMoveActive = false;
+  private touchFiring = false;
 
   // Camera & mission progression
   private gameMode: GameMode = 'sortie';
@@ -1129,6 +1190,23 @@ export class Warthog3DEngine {
     this.friendlyFireFlash = 0;
     this.nextId = 1;
 
+    this.fixedClock.reset();
+    this.encounterDirector = new EncounterDirector(this.sortieSeed, PLAY_LIMIT_X, SECTOR_LEN_3D);
+    this.currentPatternTitle = 'Infantry Advance';
+    this.runId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `run-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    this.selectedUpgrades = [];
+    this.upgradeMods = computeUpgradeModifiers([]);
+    this.shieldTimer = 0;
+    this.overdriveTimer = 0;
+    this.recycledSurvivingAllies = 0;
+    this.touchMoveX = 0;
+    this.touchMoveZ = 0;
+    this.touchMoveActive = false;
+    this.touchFiring = false;
+
     this.liveScore = 0;
     this.enemiesKilled = 0;
     this.tanksDestroyed = 0;
@@ -1266,9 +1344,8 @@ export class Warthog3DEngine {
       this.buildFloorMarker(rivalZ, 0xfbbf24, 1.65, 'RIVAL');
     }
 
-    // Spawn initial sectors
-    const initialSectors = mode === 'sortie' ? BATTLEFIELD_CONFIG.TOTAL_SECTORS : 3;
-    for (let s = 1; s <= initialSectors; s++) {
+    // Stream only the first 2 sectors upfront (bounded active world in BOTH Sortie & Endless!)
+    for (let s = 1; s <= 2; s++) {
       this.spawnSector(s);
     }
 
@@ -1310,11 +1387,105 @@ export class Warthog3DEngine {
     if (paused) {
       this.keys.clear();
       this.mouseDown = false;
+      this.touchFiring = false;
+      this.touchMoveActive = false;
+      this.touchMoveX = 0;
+      this.touchMoveZ = 0;
       this.sound.stopAmbience();
     } else {
       this.lastTs = performance.now();
       this.sound.startAmbience();
     }
+  }
+
+  /**
+   * Applies graphics quality tier & accessibility settings without affecting simulation physics.
+   */
+  public applySettings(settings: GameSettings): void {
+    this.graphicsQuality = settings.graphicsQuality;
+    this.reducedMotion = settings.reducedMotion;
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+
+    if (this.isSoftwareGl || settings.graphicsQuality === 'performance') {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.particleCap = 220;
+      if (this.bloomPass) this.bloomPass.enabled = false;
+    } else if (settings.graphicsQuality === 'balanced') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.shadowMap.enabled = true;
+      this.particleCap = 440;
+      if (this.bloomPass) this.bloomPass.enabled = true;
+    } else {
+      this.renderer.setPixelRatio(Math.min(dpr, 2));
+      this.renderer.shadowMap.enabled = true;
+      this.particleCap = MAX_PARTICLES;
+      if (this.bloomPass) this.bloomPass.enabled = true;
+    }
+    this.resize();
+  }
+
+  /** First-class multitouch movement vector [-1..1, -1..1]. */
+  public setTouchMoveVector(vx: number, vz: number, active: boolean): void {
+    this.touchMoveActive = active;
+    this.touchMoveX = THREE.MathUtils.clamp(vx, -1, 1);
+    this.touchMoveZ = THREE.MathUtils.clamp(vz, -1, 1);
+    if (active) {
+      this.plane.controlMode = 'keyboard';
+    }
+  }
+
+  /** First-class multitouch fire toggle. */
+  public setTouchFiring(firing: boolean): void {
+    this.touchFiring = firing;
+  }
+
+  /** Applies the pilot's chosen between-sector upgrade and resumes combat. */
+  public applySelectedUpgrade(upgradeId: RunUpgradeId): void {
+    this.selectedUpgrades.push(upgradeId);
+    this.upgradeMods = computeUpgradeModifiers(this.selectedUpgrades);
+
+    const maxBombs = MAX_BOMBS_RACK + this.upgradeMods.extraBombSlots;
+    this.plane.maxHp = 100 + this.upgradeMods.extraMaxHp;
+
+    if (upgradeId === 'composite_armor') {
+      this.plane.hp = Math.min(this.plane.maxHp, this.plane.hp + 30);
+      this.lastHullChangeAt = this.elapsedSeconds;
+    } else if (upgradeId === 'extra_pylon') {
+      this.bombsReady = maxBombs;
+    } else if (upgradeId === 'escort_beacon') {
+      // Deploy 4 fresh allied reinforcements ahead of the aircraft
+      for (let i = 0; i < 4; i++) {
+        this.soldiers.push({
+          x: THREE.MathUtils.clamp(this.plane.x + (i - 1.5) * 3.2, -PLAY_LIMIT_X + 2, PLAY_LIMIT_X - 2),
+          z: this.plane.z - 12 - (i % 2) * 2.5,
+          vx: 0,
+          vz: 0,
+          faction: 'friendly',
+          role: i === 0 ? 'heavy' : 'rifle',
+          squadId: 9000 + this.activeSectorNumber,
+          squadState: 'ADVANCE',
+          alive: true,
+          hp: 2,
+          facing: 0,
+          stridePhase: i * 1.1,
+          shootCooldown: 0.4,
+        });
+        this.initialFriendlies++;
+      }
+    }
+
+    this.sound.playPickup();
+    this.addCallout(
+      this.plane.x,
+      this.plane.y + 2.8,
+      this.plane.z - 2,
+      `UPGRADE ONLINE`,
+      '#34D399',
+      1.25
+    );
+    this.setPaused(false);
+    this.emitHudSnapshot();
   }
 
   public stop(): void {
@@ -1329,6 +1500,8 @@ export class Warthog3DEngine {
     }
     this.keys.clear();
     this.mouseDown = false;
+    this.touchFiring = false;
+    this.touchMoveActive = false;
   }
 
   private getOrCreateSectorStats(sector: number): SectorStats {
@@ -1397,7 +1570,7 @@ export class Warthog3DEngine {
   private addFlowCharge(delta: number): void {
     if (this.feverActive) return;
     const prev = this.flowCharge;
-    this.flowCharge = Math.min(100, this.flowCharge + delta);
+    this.flowCharge = Math.min(100, this.flowCharge + delta * this.upgradeMods.flowGainMult);
     if (this.flowCharge !== prev) {
       this.lastFlowChangeAt = this.elapsedSeconds;
     }
@@ -1481,9 +1654,10 @@ export class Warthog3DEngine {
     if (this.evadeCooldown > 0 || this.evadeRollProgress >= 0) return;
 
     this.evadeRollProgress = 0;
-    this.evadeCooldown = EVADE_COOLDOWN_SECONDS;
+    this.evadeCooldown = EVADE_COOLDOWN_SECONDS * this.upgradeMods.evadeCooldownMult;
     this.evadeRollDir = this.plane.vx < -1 ? -1 : this.plane.vx > 1 ? 1 : this.evadeRollDir * -1;
-    this.plane.invulnTimer = Math.max(this.plane.invulnTimer, 0.56);
+    const invulnDuration = 0.56 + (1 - this.upgradeMods.evadeCooldownMult) * 0.45;
+    this.plane.invulnTimer = Math.max(this.plane.invulnTimer, invulnDuration);
     this.plane.vx += this.evadeRollDir * 14;
     this.sound.playBarrelRoll();
     this.addCallout(this.plane.x, this.plane.y + 2.0, this.plane.z, 'BARREL ROLL', '#38BDF8', 0.95);
@@ -1615,7 +1789,8 @@ export class Warthog3DEngine {
     if (!this.running) return;
     this.stop();
 
-    const survivingFriendlies = this.soldiers.filter((s) => s.faction === 'friendly' && s.alive).length;
+    const liveFriendlies = this.soldiers.filter((s) => s.faction === 'friendly' && s.alive).length;
+    const survivingFriendlies = Math.min(this.initialFriendlies, liveFriendlies + this.recycledSurvivingAllies);
     const combatScore = Math.max(0, Math.round(this.liveScore));
     const survivingBonus =
       outcome === 'SORTIE_ABORTED' || outcome === 'AIRCRAFT_DESTROYED'
@@ -1697,6 +1872,8 @@ export class Warthog3DEngine {
       highScore: saved.highScore,
       outcome,
       sectorsCleared,
+      runId: this.runId,
+      selectedUpgrades: [...this.selectedUpgrades],
       sortieSeed: this.sortieSeed,
       sortieToken: this.sortieToken,
       actionLog: [...this.actionLog],
@@ -1719,123 +1896,90 @@ export class Warthog3DEngine {
     this.getOrCreateSectorStats(sectorIndex);
     const sectorSouthZ = -(sectorIndex - 1) * SECTOR_LEN_3D - 10;
     const sectorNorthZ = -sectorIndex * SECTOR_LEN_3D - 10;
-    const bossSector = this.isBossSector(sectorIndex);
+    const plan = this.encounterDirector.planSector(sectorIndex, this.gameMode);
+    const rng = new SeededRandom(this.sortieSeed ^ Math.imul(sectorIndex + 3, 0x27d4eb2d));
+
+    if (sectorIndex === this.activeSectorNumber) {
+      this.currentPatternTitle = plan.patternTitle;
+    }
 
     // 1. Desert Pines & Faceted Sandstone Boulders
     this.spawnPropsInRange(sectorNorthZ, sectorSouthZ, 18);
 
-    // 2. Hostile Infantry Divisions
-    const enemyCount = Math.min(48, 22 + sectorIndex * 3);
-    const clusters = 2 + (sectorIndex % 2);
-    for (let c = 0; c < clusters; c++) {
-      const cx =
-        -PLAY_LIMIT_X +
-        8 +
-        ((c + 0.5) / clusters) * (PLAY_LIMIT_X * 2 - 16) +
-        (Math.random() - 0.5) * 8;
-      const cz = sectorSouthZ - 16 - Math.random() * (SECTOR_LEN_3D - 28);
-      const count = Math.floor(enemyCount / clusters);
-
-      for (let i = 0; i < count; i++) {
-        const a = Math.random() * Math.PI * 2;
-        const r = Math.sqrt(Math.random()) * 6.2;
+    // 2. Seeded Squads with Tactical Roles (Enemy + Allied Escorts)
+    for (const sq of plan.squads) {
+      for (const m of sq.members) {
+        if (this.soldiers.length >= MAX_SOLDIERS) break;
+        const sx = THREE.MathUtils.clamp(sq.centerX + m.offsetX, -PLAY_LIMIT_X + 1.5, PLAY_LIMIT_X - 1.5);
+        const sz = sq.centerZ + m.offsetZ;
+        const hp =
+          sq.faction === 'friendly'
+            ? m.role === 'heavy'
+              ? 3
+              : 2
+            : m.role === 'heavy'
+              ? 2
+              : 1;
         this.soldiers.push({
-          x: THREE.MathUtils.clamp(cx + Math.cos(a) * r, -PLAY_LIMIT_X + 1.5, PLAY_LIMIT_X - 1.5),
-          z: cz + Math.sin(a) * r * 0.75,
+          x: sx,
+          z: sz,
           vx: 0,
           vz: 0,
-          faction: 'enemy',
+          faction: sq.faction,
+          role: m.role,
+          squadId: sq.squadId,
+          squadState: sq.state,
           alive: true,
-          hp: 1,
-          facing: Math.PI,
-          stridePhase: Math.random() * Math.PI * 2,
-          shootCooldown: 0.4 + Math.random() * 1.4,
+          hp,
+          facing: sq.faction === 'friendly' ? 0 : Math.PI,
+          stridePhase: rng.range(0, Math.PI * 2),
+          shootCooldown: rng.range(0.35, 1.35),
         });
+        if (sq.faction === 'friendly') {
+          this.initialFriendlies++;
+        }
       }
     }
 
-    // 3. Allied NATO Blue Infantry Squads
-    const friendlyCount = sectorIndex <= 2 ? 10 : 8;
-    for (let c = 0; c < 2; c++) {
-      const fx = c === 0 ? -16 + Math.random() * 10 : 6 + Math.random() * 10;
-      const fz = sectorSouthZ - 5 - Math.random() * 11;
-      const squadSize = Math.floor(friendlyCount / 2);
-
-      for (let i = 0; i < squadSize; i++) {
-        const col = i % 3;
-        const row = Math.floor(i / 3);
-        this.soldiers.push({
-          x: THREE.MathUtils.clamp(
-            fx + (col - 1) * 1.7 + (Math.random() - 0.5) * 0.6,
-            -PLAY_LIMIT_X + 2,
-            PLAY_LIMIT_X - 2
-          ),
-          z: fz + row * 1.6 + (Math.random() - 0.5) * 0.5,
-          vx: 0,
-          vz: 0,
-          faction: 'friendly',
-          alive: true,
-          hp: 2,
-          facing: 0,
-          stridePhase: Math.random() * Math.PI * 2,
-          shootCooldown: 0.35 + Math.random() * 1.0,
-        });
-        this.initialFriendlies++;
-      }
-    }
-
-    // 4. Enemy Armored Main Battle Tanks (with Endless Elite Armor variants!)
-    const tankCount = sectorIndex === 1 ? 2 : sectorIndex <= 4 ? 2 : 3;
-    const spawnedTankCoords: Array<{ x: number; z: number }> = [];
-    for (let t = 0; t < tankCount; t++) {
-      const tx = THREE.MathUtils.clamp(
-        -PLAY_LIMIT_X +
-          9 +
-          ((t + 0.5) / tankCount) * (PLAY_LIMIT_X * 2 - 18) +
-          (Math.random() - 0.5) * 6,
-        -PLAY_LIMIT_X + 4,
-        PLAY_LIMIT_X - 4
-      );
-      const tz = sectorSouthZ - 22 - Math.random() * (SECTOR_LEN_3D - 34);
-      const isElite = this.gameMode === 'endless' && sectorIndex >= 2 && t === 0;
-      const maxHp = isElite ? 20 + Math.min(12, sectorIndex * 2) : 10;
-
-      const model = this.assets.buildTankModel(!this.isSoftwareGl, isElite);
-      const gy = groundHeightAt(tx, tz);
-      model.root.position.set(tx, gy, tz);
-      const hullAngle = (Math.random() - 0.5) * 0.4 + Math.PI;
+    // 3. Seeded Role-Based Tanks (anti_air, armour_hunter, heavy)
+    for (const tp of plan.tanks) {
+      const maxHp = tp.elite ? 20 + Math.min(12, sectorIndex * 2) : tp.role === 'heavy' ? 14 : 10;
+      const model = this.assets.buildTankModel(!this.isSoftwareGl, tp.elite);
+      const gy = groundHeightAt(tp.x, tp.z);
+      model.root.position.set(tp.x, gy, tp.z);
+      const hullAngle = rng.range(-0.2, 0.2) + Math.PI;
       model.root.rotation.y = hullAngle;
       this.tankGroup.add(model.root);
-      spawnedTankCoords.push({ x: tx, z: tz });
 
       this.tanks.push({
         id: this.nextId++,
         sector: sectorIndex,
-        x: tx,
-        z: tz,
+        role: tp.role,
+        x: tp.x,
+        z: tp.z,
         hullAngle,
         turretAngle: Math.PI,
         hp: maxHp,
         maxHp,
-        elite: isElite,
+        elite: tp.elite,
         alive: true,
-        shootCooldown: 1.2 + Math.random() * 1.4,
+        shootCooldown: rng.range(1.1, 2.2),
         aaChargeTimer: 0,
-        targetType: 'aircraft',
+        targetType: tp.role === 'armour_hunter' ? 'friendly' : 'aircraft',
         hitFlash: 0,
         muzzleFlash: 0,
         smokeTimer: 0,
-        patrolDir: Math.random() > 0.5 ? 1 : -1,
-        patrolSpeed: (isElite ? 1.65 : 1.2) + Math.random() * 0.7,
-        patternIndex: (sectorIndex + t) % 3,
-        spiralAngle: Math.random() * Math.PI * 2,
+        patrolDir: tp.patrolDir,
+        patrolSpeed: tp.patrolSpeed,
+        patternIndex: (sectorIndex + this.tanks.length) % 3,
+        spiralAngle: rng.range(0, Math.PI * 2),
         model,
         wreck: null,
       });
     }
 
-    // 5. Mandatory Primary Target: Command Fortress Boss (Boss sectors) OR Command Bunkers
-    if (bossSector) {
+    // 4. Mandatory Primary Target: Command Fortress Boss OR Seeded Role-Based Bunkers
+    if (plan.isBossSector) {
       const bx = 0;
       const bz = sectorSouthZ - SECTOR_LEN_3D + 22;
       const bossHp = this.gameMode === 'sortie' ? 88 : 80 + sectorIndex * 10;
@@ -1847,10 +1991,7 @@ export class Warthog3DEngine {
       this.bosses.push({
         id: this.nextId++,
         sector: sectorIndex,
-        name:
-          this.gameMode === 'sortie'
-            ? 'IRON CITADEL COMMAND FORTRESS'
-            : `DREADNOUGHT MK-${Math.max(1, Math.floor(sectorIndex / 4))}`,
+        name: plan.bossName ?? 'IRON CITADEL COMMAND FORTRESS',
         x: bx,
         z: bz,
         hp: bossHp,
@@ -1864,75 +2005,60 @@ export class Warthog3DEngine {
         patrolDir: 1,
         model,
       });
-    } else {
-      const bunkerCount = sectorIndex >= 5 ? 2 : 1;
-      for (let b = 0; b < bunkerCount; b++) {
-        const bx =
-          bunkerCount === 1
-            ? (Math.random() - 0.5) * (PLAY_LIMIT_X * 0.85)
-            : b === 0
-              ? -5.5 + (Math.random() - 0.5) * 3
-              : 5.5 + (Math.random() - 0.5) * 3;
-        const bz = sectorSouthZ - 38 - b * 6 - Math.random() * 6;
+    }
 
-        const model = this.assets.buildBunkerModel(!this.isSoftwareGl);
-        const gy = groundHeightAt(bx, bz);
-        model.root.position.set(bx, gy, bz);
-        this.bunkerGroup.add(model.root);
+    for (const bp of plan.bunkers) {
+      const model = this.assets.buildBunkerModel(!this.isSoftwareGl);
+      const gy = groundHeightAt(bp.x, bp.z);
+      model.root.position.set(bp.x, gy, bp.z);
+      this.bunkerGroup.add(model.root);
 
-        this.bunkers.push({
+      this.bunkers.push({
+        id: this.nextId++,
+        sector: sectorIndex,
+        role: bp.role,
+        x: bp.x,
+        z: bp.z,
+        hp: bp.hp,
+        maxHp: bp.hp,
+        alive: true,
+        hitFlash: 0,
+        smokeTimer: 0,
+        flakCooldown: rng.range(2.0, 3.2),
+        flakPhase: rng.range(0, Math.PI * 2),
+        model,
+        wreck: null,
+      });
+    }
+
+    // 5. Volatile Fuel Depot Clusters (Staggered Chain-Reaction Pops!)
+    for (const cluster of plan.fuelClusters) {
+      for (const d of cluster.depots) {
+        const model = this.assets.buildFuelDepotModel(!this.isSoftwareGl);
+        const gy = groundHeightAt(d.x, d.z);
+        model.root.position.set(d.x, gy, d.z);
+        this.depotGroup.add(model.root);
+
+        this.fuelDepots.push({
           id: this.nextId++,
           sector: sectorIndex,
-          x: bx,
-          z: bz,
-          hp: 20,
-          maxHp: 20,
+          x: d.x,
+          z: d.z,
+          hp: 3,
           alive: true,
           hitFlash: 0,
-          smokeTimer: 0,
-          flakCooldown: 2.2 + Math.random() * 1.2,
-          flakPhase: Math.random() * Math.PI * 2,
           model,
-          wreck: null,
         });
       }
     }
 
-    // 6. Volatile Fuel Depots clustered near tanks & bunkers for Chain-Reaction Pops!
-    const depotCount = 3;
-    for (let d = 0; d < depotCount; d++) {
-      const anchor = spawnedTankCoords[d % Math.max(1, spawnedTankCoords.length)];
-      const dx = THREE.MathUtils.clamp(
-        (anchor ? anchor.x : (d - 1) * 10) + (d % 2 === 0 ? 5.2 : -5.2),
-        -PLAY_LIMIT_X + 3.5,
-        PLAY_LIMIT_X - 3.5
-      );
-      const dz = anchor
-        ? anchor.z + (d === 2 ? -5.8 : 2.8)
-        : sectorSouthZ - 24 - d * 12;
-      const model = this.assets.buildFuelDepotModel(!this.isSoftwareGl);
-      const gy = groundHeightAt(dx, dz);
-      model.root.position.set(dx, gy, dz);
-      this.depotGroup.add(model.root);
-
-      this.fuelDepots.push({
-        id: this.nextId++,
-        sector: sectorIndex,
-        x: dx,
-        z: dz,
-        hp: 3,
-        alive: true,
-        hitFlash: 0,
-        model,
-      });
+    // 6. Seeded Parachuting Tactical Supply Drop Pod (8s weapon mutations)
+    if (plan.supplyDropZ !== null) {
+      const mutations: WeaponMutationKind[] = ['cluster_mk82', 'twin_laser', 'wingman_drone'];
+      const mutation = mutations[(sectorIndex + this.sortieSeed) % mutations.length];
+      const sx = rng.range(-PLAY_LIMIT_X * 0.6, PLAY_LIMIT_X * 0.6);
+      this.spawnSupplyPod(sx, AIRCRAFT_BASE_ALTITUDE + 12, plan.supplyDropZ, mutation);
     }
-
-    // 7. Parachuting Tactical Supply Drop Pod (1 per sector granting 8s weapon mutations)
-    const mutations: WeaponMutationKind[] = ['cluster_mk82', 'twin_laser', 'wingman_drone'];
-    const mutation = mutations[(sectorIndex + this.sortieSeed) % mutations.length];
-    const sx = (Math.random() - 0.5) * (PLAY_LIMIT_X * 1.2);
-    const sz = sectorSouthZ - 26 - Math.random() * 18;
-    this.spawnSupplyPod(sx, AIRCRAFT_BASE_ALTITUDE + 12, sz, mutation);
   }
 
   private spawnSupplyPod(x: number, y: number, z: number, mutation: WeaponMutationKind): void {
@@ -2009,18 +2135,24 @@ export class Warthog3DEngine {
     const now = performance.now();
     const rawDt = (now - this.lastTs) / 1000;
     this.lastTs = now;
-    const dt = Math.min(0.055, Math.max(0.001, rawDt));
+    const visualDt = Math.min(0.055, Math.max(0.001, rawDt));
 
     if (!this.paused) {
       if (this.hitStopTimer > 0) {
-        this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
+        this.hitStopTimer = Math.max(0, this.hitStopTimer - visualDt);
       } else {
-        this.update(dt);
+        const res = this.fixedClock.advance(rawDt, (stepDt) => {
+          if (this.running && !this.paused) {
+            this.update(stepDt);
+          }
+        });
+        this.perfTelemetry.simStepMs = Number(res.stepMs.toFixed(2));
+        this.perfTelemetry.droppedSteps = res.droppedSteps;
       }
     }
 
-    this.syncSceneVisuals(dt);
-    if (this.composer) {
+    this.syncSceneVisuals(visualDt);
+    if (this.composer && this.graphicsQuality !== 'performance') {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -2202,15 +2334,24 @@ export class Warthog3DEngine {
       }
     }
 
-    // Bomb rack auto-rearm (2x faster during Cluster Mk-82 mutation)
+    if (this.shieldTimer > 0) {
+      this.shieldTimer = Math.max(0, this.shieldTimer - dt);
+    }
+    if (this.overdriveTimer > 0) {
+      this.overdriveTimer = Math.max(0, this.overdriveTimer - dt);
+    }
+
+    // Bomb rack auto-rearm (boosted by Cluster Mk-82 mutation & Smart Fuse upgrade)
+    const maxBombsRack = MAX_BOMBS_RACK + this.upgradeMods.extraBombSlots;
+    const reloadSecs = BOMB_RELOAD_SECONDS * this.upgradeMods.bombReloadMult;
     this.bombDropCooldown = Math.max(0, this.bombDropCooldown - dt);
     this.bombBayPulse = Math.max(0, this.bombBayPulse - dt * 2.8);
-    if (this.bombsReady < MAX_BOMBS_RACK) {
+    if (this.bombsReady < maxBombsRack) {
       const reloadRate = this.weaponMutation === 'cluster_mk82' ? 2.0 : 1.0;
       this.bombReloadTimer += dt * reloadRate;
-      if (this.bombReloadTimer >= BOMB_RELOAD_SECONDS) {
-        this.bombReloadTimer -= BOMB_RELOAD_SECONDS;
-        this.bombsReady = Math.min(MAX_BOMBS_RACK, this.bombsReady + 1);
+      if (this.bombReloadTimer >= reloadSecs) {
+        this.bombReloadTimer -= reloadSecs;
+        this.bombsReady = Math.min(maxBombsRack, this.bombsReady + 1);
       }
     } else {
       this.bombReloadTimer = 0;
@@ -2236,12 +2377,33 @@ export class Warthog3DEngine {
     } else {
       this.gateHolding = false;
       if (secObj.primaryDone && currentDist >= this.activeSectorNumber * SECTOR_LEN_3D) {
-        this.evaluateCompletedSector(this.activeSectorNumber);
-        if (this.gameMode === 'sortie' && this.activeSectorNumber >= BATTLEFIELD_CONFIG.TOTAL_SECTORS) {
+        const clearedSector = this.activeSectorNumber;
+        this.evaluateCompletedSector(clearedSector);
+        if (this.gameMode === 'sortie' && clearedSector >= BATTLEFIELD_CONFIG.TOTAL_SECTORS) {
           this.finishCurrentSortie('MISSION_COMPLETE');
           return;
         }
         this.activeSectorNumber++;
+        this.currentPatternTitle = this.encounterDirector.planSector(
+          this.activeSectorNumber,
+          this.gameMode
+        ).patternTitle;
+
+        // Offer seeded 3-choice between-sector Upgrade Draft!
+        const shouldDraft =
+          this.callbacks.onUpgradeDraft &&
+          (this.gameMode === 'sortie' || clearedSector % 2 === 0);
+        if (shouldDraft && this.callbacks.onUpgradeDraft) {
+          const options = rollUpgradeDraftOptions(
+            this.sortieSeed,
+            clearedSector,
+            this.selectedUpgrades
+          );
+          this.setPaused(true);
+          this.emitHudSnapshot();
+          this.callbacks.onUpgradeDraft(clearedSector, options);
+          return;
+        }
       }
     }
 
@@ -2276,17 +2438,25 @@ export class Warthog3DEngine {
       );
     }
 
-    // Endless mode streaming
-    if (this.gameMode === 'endless') {
-      const neededSector = Math.max(this.activeSectorNumber, Math.floor(-this.cameraZ / SECTOR_LEN_3D) + 1) + 2;
-      if (this.generatedUpToSector < neededSector) {
-        while (this.generatedUpToSector < neededSector) {
-          this.spawnSector(this.generatedUpToSector + 1);
-        }
-        this.pruneOldEntities();
-        this.syncStaticPropInstances();
+    // Consistent Bounded Sector Streaming & Entity Pruning in BOTH Sortie & Endless modes!
+    const maxStreamSector =
+      this.gameMode === 'sortie'
+        ? BATTLEFIELD_CONFIG.TOTAL_SECTORS
+        : Math.max(this.activeSectorNumber, Math.floor(-this.cameraZ / SECTOR_LEN_3D) + 1) + 2;
+    const neededSector = Math.min(
+      maxStreamSector,
+      Math.max(this.activeSectorNumber, Math.floor(-this.cameraZ / SECTOR_LEN_3D) + 1) + 1
+    );
+    if (this.generatedUpToSector < neededSector) {
+      while (this.generatedUpToSector < neededSector) {
+        this.spawnSector(this.generatedUpToSector + 1);
       }
+      this.pruneOldEntities();
+      this.syncStaticPropInstances();
     }
+
+    // Rebuild 2D X/Z Spatial Hashes over active-range entities before AI & collision systems
+    this.rebuildSpatialHashes();
 
     // 2. Update Aircraft, Wingman Drone, Soldiers, Tanks, Bunkers, Bosses & Chain Pops
     this.updateAircraft(dt, scrollDz);
@@ -2304,6 +2474,14 @@ export class Warthog3DEngine {
     this.updatePickups(dt);
     this.updateSupplyPods(dt);
     this.updateEffects(dt);
+
+    // Record per-tick spatial & entity performance telemetry
+    const sStats = this.soldierHash.getTickStats();
+    const tStats = this.tankHash.getTickStats();
+    const bStats = this.bunkerHash.getTickStats();
+    this.perfTelemetry.spatialQueries = sStats.queries + tStats.queries + bStats.queries;
+    this.perfTelemetry.spatialCandidates = sStats.candidates + tStats.candidates + bStats.candidates;
+    this.perfTelemetry.activeProjectiles = this.projectiles.length;
 
     // 4. Sortie extraction line check (only once Sector 8 Boss is defeated!)
     if (
@@ -2347,9 +2525,69 @@ export class Warthog3DEngine {
     }
   }
 
+  private rebuildSpatialHashes(): void {
+    const northBound = this.cameraZ - 82;
+    const southBound = this.cameraZ + 32;
+
+    this.soldierHash.clear();
+    this.soldierHash.resetTickStats();
+    this.tankHash.clear();
+    this.tankHash.resetTickStats();
+    this.bunkerHash.clear();
+    this.bunkerHash.resetTickStats();
+    this.depotHash.clear();
+    this.depotHash.resetTickStats();
+
+    let activeS = 0;
+    for (let i = 0; i < this.soldiers.length; i++) {
+      const s = this.soldiers[i];
+      if (!s.alive || s.z < northBound || s.z > southBound) continue;
+      this.soldierHash.insert(s, s.x, s.z, 1.2);
+      activeS++;
+    }
+
+    let activeT = 0;
+    for (let i = 0; i < this.tanks.length; i++) {
+      const t = this.tanks[i];
+      if (!t.alive || t.z < northBound || t.z > southBound) continue;
+      this.tankHash.insert(t, t.x, t.z, t.elite ? 3.0 : 2.5);
+      activeT++;
+    }
+
+    let activeB = 0;
+    for (let i = 0; i < this.bunkers.length; i++) {
+      const b = this.bunkers[i];
+      if (!b.alive || b.z < northBound || b.z > southBound) continue;
+      this.bunkerHash.insert(b, b.x, b.z, 4.2);
+      activeB++;
+    }
+
+    for (let i = 0; i < this.fuelDepots.length; i++) {
+      const d = this.fuelDepots[i];
+      if (!d.alive || d.z < northBound || d.z > southBound) continue;
+      this.depotHash.insert(d, d.x, d.z, 2.8);
+    }
+
+    this.perfTelemetry.activeSoldiers = activeS;
+    this.perfTelemetry.activeTanks = activeT;
+    this.perfTelemetry.activeBunkers = activeB;
+  }
+
   private pruneOldEntities(): void {
     const cullZ = this.cameraZ + 52;
-    this.soldiers = this.soldiers.filter((s) => s.z < cullZ || (s.faction === 'friendly' && s.alive));
+    // Prune off-screen soldiers consistently in BOTH modes while banking surviving allies safely!
+    const keptSoldiers: Soldier3D[] = [];
+    for (let i = 0; i < this.soldiers.length; i++) {
+      const s = this.soldiers[i];
+      if (!s.alive || s.z > cullZ) {
+        if (s.alive && s.faction === 'friendly' && s.z > cullZ) {
+          this.recycledSurvivingAllies++;
+        }
+      } else {
+        keptSoldiers.push(s);
+      }
+    }
+    this.soldiers = keptSoldiers;
     this.props = this.props.filter((p) => p.z < cullZ);
     this.craters = this.craters.filter((c) => c.z < cullZ);
 
@@ -2416,15 +2654,20 @@ export class Warthog3DEngine {
     if (p.controlMode === 'keyboard') {
       let ix = 0;
       let iz = 0;
-      if (this.keys.has('ArrowLeft') || this.keys.has('KeyA')) ix -= 1;
-      if (this.keys.has('ArrowRight') || this.keys.has('KeyD')) ix += 1;
-      if (this.keys.has('ArrowUp') || this.keys.has('KeyW')) iz -= 1;
-      if (this.keys.has('ArrowDown') || this.keys.has('KeyS')) iz += 1;
-      throttleInput = -iz;
-      if (ix !== 0 && iz !== 0) {
-        ix *= 0.7071;
-        iz *= 0.7071;
+      if (this.touchMoveActive) {
+        ix = this.touchMoveX;
+        iz = this.touchMoveZ;
+      } else {
+        if (this.keys.has('ArrowLeft') || this.keys.has('KeyA')) ix -= 1;
+        if (this.keys.has('ArrowRight') || this.keys.has('KeyD')) ix += 1;
+        if (this.keys.has('ArrowUp') || this.keys.has('KeyW')) iz -= 1;
+        if (this.keys.has('ArrowDown') || this.keys.has('KeyS')) iz += 1;
+        if (ix !== 0 && iz !== 0) {
+          ix *= 0.7071;
+          iz *= 0.7071;
+        }
       }
+      throttleInput = -iz;
 
       const targetVx = ix * maxVx;
       const targetVz = iz * maxVz;
@@ -2667,8 +2910,9 @@ export class Warthog3DEngine {
     }
     arcPos.needsUpdate = true;
 
-    // Cannon / Twin Laser firing (respects 1.5s Weapons Jam)
-    const wantsFire = this.keys.has('Space') || this.mouseDown;
+    // Cannon / Twin Laser firing (respects 1.5s Weapons Jam, Touch Fire & Overdrive Pickup)
+    const wantsFire = this.keys.has('Space') || this.mouseDown || this.touchFiring;
+    const overdriveFactor = this.overdriveTimer > 0 ? 0.68 : 1.0;
     if (wantsFire && this.weaponsJamTimer <= 0 && p.fireCooldown <= 0) {
       if (this.friendlyInSight && this.friendlyWarnChirpCooldown <= 0) {
         this.sound.playFriendlyWarning();
@@ -2676,10 +2920,10 @@ export class Warthog3DEngine {
       }
       if (this.weaponMutation === 'twin_laser') {
         this.fireTwinLaserSalvo();
-        p.fireCooldown = 0.095;
+        p.fireCooldown = 0.095 * overdriveFactor;
       } else {
         this.fireGau8Round();
-        p.fireCooldown = this.focusActive ? 0.052 : 0.06;
+        p.fireCooldown = (this.focusActive ? 0.052 : 0.06) * overdriveFactor;
       }
     }
   }
@@ -2803,7 +3047,7 @@ export class Warthog3DEngine {
     const startY = p.y - 0.25;
     const startZ = p.z - Math.cos(p.aimAngle) * 4.4;
 
-    const spreadMag = this.focusActive ? 0.24 : 0.96;
+    const spreadMag = (this.focusActive ? 0.24 : 0.96) * this.upgradeMods.spreadMult;
     const spreadX = (Math.random() - 0.5) * spreadMag;
     const spreadZ = (Math.random() - 0.5) * spreadMag;
     const tx = this.aimPointWorld.x + spreadX;
@@ -2824,7 +3068,7 @@ export class Warthog3DEngine {
       vy: (dy / dist) * speed,
       vz: (dz / dist) * speed,
       kind: 'gau8',
-      damage: 1,
+      damage: this.upgradeMods.cannonDamageMult * (this.overdriveTimer > 0 ? 1.25 : 1),
       life: 0,
       maxLife: (dist / speed) * 1.28,
     });
@@ -2855,93 +3099,98 @@ export class Warthog3DEngine {
   private updateSoldiers(dt: number): void {
     const northBound = this.cameraZ - 72;
     const southBound = this.cameraZ + 28;
-
-    const activeFriendlies: Soldier3D[] = [];
-    const activeEnemies: Soldier3D[] = [];
+    const allyCooldownMult = 1 / this.upgradeMods.allyFireRateMult;
 
     for (let i = 0; i < this.soldiers.length; i++) {
       const s = this.soldiers[i];
       if (!s.alive) continue;
       if (s.z < northBound || s.z > southBound) continue;
-      if (s.faction === 'friendly') activeFriendlies.push(s);
-      else activeEnemies.push(s);
-    }
 
-    const updateFaction = (group: Soldier3D[], opps: Soldier3D[], isFriendly: boolean) => {
-      for (let i = 0; i < group.length; i++) {
-        const s = group[i];
-        s.shootCooldown -= dt;
+      const isFriendly = s.faction === 'friendly';
+      s.shootCooldown -= dt;
 
-        let best: Soldier3D | null = null;
-        let bestDistSq = 22 * 22;
-        for (let j = 0; j < opps.length; j++) {
-          const opp = opps[j];
-          const dx = opp.x - s.x;
-          const dz = opp.z - s.z;
-          const dSq = dx * dx + dz * dz;
-          if (dSq < bestDistSq) {
-            bestDistSq = dSq;
-            best = opp;
-          }
+      // Local 2D Spatial Hash nearest-opponent lookup (replaces O(N^2) scan!)
+      const candidates = this.soldierHash.queryRadius(s.x, s.z, 22, this.soldierQueryBuf);
+      let best: Soldier3D | null = null;
+      let bestDistSq = 22 * 22;
+      for (let j = 0; j < candidates.length; j++) {
+        const opp = candidates[j];
+        if (!opp.alive || opp.faction === s.faction) continue;
+        const dx = opp.x - s.x;
+        const dz = opp.z - s.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          best = opp;
         }
-
-        if (best) {
-          const dx = best.x - s.x;
-          const dz = best.z - s.z;
-          const dist = Math.sqrt(bestDistSq) || 1;
-          s.facing = Math.atan2(dx, dz) + Math.PI;
-
-          const ideal = isFriendly ? 9.5 : 8.5;
-          if (dist > ideal) {
-            const spd = isFriendly ? 2.8 : 2.3;
-            s.vx = (dx / dist) * spd;
-            s.vz = (dz / dist) * spd;
-            s.stridePhase += dt * 9;
-          } else {
-            s.vx *= 0.85;
-            s.vz *= 0.85;
-          }
-
-          if (dist < 17 && s.shootCooldown <= 0) {
-            const spread = (Math.random() - 0.5) * 0.14;
-            const angle = Math.atan2(dx, dz) + spread;
-            const bSpd = 26;
-            const sy = groundHeightAt(s.x, s.z) + 0.72;
-            this.projectiles.push({
-              x: s.x + Math.sin(angle) * 0.6,
-              y: sy,
-              z: s.z + Math.cos(angle) * 0.6,
-              vx: Math.sin(angle) * bSpd,
-              vy: 0,
-              vz: Math.cos(angle) * bSpd,
-              kind: isFriendly ? 'friendly_rifle' : 'enemy_rifle',
-              life: 0,
-              maxLife: 0.72,
-            });
-            s.shootCooldown = isFriendly ? 0.85 + Math.random() * 0.7 : 1.15 + Math.random() * 0.9;
-            this.sound.playSkirmishShot();
-          }
-        } else {
-          if (isFriendly) {
-            s.facing = 0;
-            s.vx *= 0.9;
-            s.vz = this.gateHolding ? -0.6 : -3.1;
-            s.stridePhase += dt * 8;
-          } else {
-            s.facing = Math.PI;
-            s.vx *= 0.9;
-            s.vz = 0.8;
-            s.stridePhase += dt * 3.5;
-          }
-        }
-
-        s.x = THREE.MathUtils.clamp(s.x + s.vx * dt, -PLAY_LIMIT_X + 1, PLAY_LIMIT_X - 1);
-        s.z += s.vz * dt;
       }
-    };
 
-    updateFaction(activeFriendlies, activeEnemies, true);
-    updateFaction(activeEnemies, activeFriendlies, false);
+      if (best) {
+        const dx = best.x - s.x;
+        const dz = best.z - s.z;
+        const dist = Math.sqrt(bestDistSq) || 1;
+        s.facing = Math.atan2(dx, dz) + Math.PI;
+
+        const ideal = isFriendly ? 9.5 : s.role === 'heavy' ? 11.5 : s.role === 'scout' ? 6.5 : 8.5;
+        if (dist > ideal) {
+          const baseSpd = isFriendly
+            ? 2.8
+            : s.role === 'scout'
+              ? 3.6
+              : s.role === 'heavy'
+                ? 1.55
+                : 2.35;
+          // Flankers weave laterally toward center lanes to pressure predictable formations
+          const flankBias = s.role === 'flanker' ? (s.x < 0 ? 1.4 : -1.4) : 0;
+          s.vx = (dx / dist) * baseSpd + flankBias;
+          s.vz = (dz / dist) * baseSpd;
+          s.stridePhase += dt * (s.role === 'scout' ? 11 : 8.5);
+        } else {
+          s.vx *= 0.85;
+          s.vz *= 0.85;
+        }
+
+        if (dist < 17.5 && s.shootCooldown <= 0 && this.projectiles.length < MAX_PROJECTILES) {
+          const spread = (Math.random() - 0.5) * (s.role === 'heavy' ? 0.08 : 0.14);
+          const angle = Math.atan2(dx, dz) + spread;
+          const bSpd = s.role === 'heavy' ? 29 : 26;
+          const sy = groundHeightAt(s.x, s.z) + 0.72;
+          this.projectiles.push({
+            x: s.x + Math.sin(angle) * 0.6,
+            y: sy,
+            z: s.z + Math.cos(angle) * 0.6,
+            vx: Math.sin(angle) * bSpd,
+            vy: 0,
+            vz: Math.cos(angle) * bSpd,
+            kind: isFriendly ? 'friendly_rifle' : 'enemy_rifle',
+            life: 0,
+            maxLife: 0.72,
+          });
+          s.shootCooldown = isFriendly
+            ? (0.85 + Math.random() * 0.65) * allyCooldownMult
+            : s.role === 'heavy'
+              ? 0.92 + Math.random() * 0.55
+              : 1.15 + Math.random() * 0.85;
+          this.sound.playSkirmishShot();
+        }
+      } else {
+        if (isFriendly) {
+          s.facing = 0;
+          s.vx *= 0.9;
+          s.vz = this.gateHolding ? -0.6 : -3.1;
+          s.stridePhase += dt * 8;
+        } else {
+          s.facing = Math.PI;
+          const flankDrift = s.role === 'flanker' ? (s.x < 0 ? 1.8 : -1.8) : 0;
+          s.vx = s.role === 'flanker' ? flankDrift : s.vx * 0.9;
+          s.vz = s.role === 'scout' ? 1.9 : s.role === 'heavy' ? 0.35 : 0.85;
+          s.stridePhase += dt * (s.role === 'scout' ? 6.5 : 3.5);
+        }
+      }
+
+      s.x = THREE.MathUtils.clamp(s.x + s.vx * dt, -PLAY_LIMIT_X + 1, PLAY_LIMIT_X - 1);
+      s.z += s.vz * dt;
+    }
   }
 
   private updateTanks(dt: number): void {
@@ -2951,33 +3200,31 @@ export class Warthog3DEngine {
 
     for (let i = 0; i < this.tanks.length; i++) {
       const tank = this.tanks[i];
+      // Active-range check BEFORE expensive terrain height or targeting work!
+      if (tank.z < northBound || tank.z > southBound) continue;
       const gy = groundHeightAt(tank.x, tank.z);
 
       if (!tank.alive) {
-        if (tank.z > northBound && tank.z < southBound) {
-          tank.smokeTimer -= dt;
-          if (tank.smokeTimer <= 0) {
-            tank.smokeTimer = 0.24;
-            this.particles.push({
-              x: tank.x + (Math.random() - 0.5) * 0.9,
-              y: gy + 1.1,
-              z: tank.z + (Math.random() - 0.5) * 0.9,
-              vx: 0.8 + Math.random() * 0.8,
-              vy: 2.6 + Math.random() * 1.4,
-              vz: 0.4,
-              size: 0.55,
-              endSize: 1.9,
-              life: 0,
-              maxLife: 1.35,
-              color: 0x22262b,
-              kind: 'smoke',
-            });
-          }
+        tank.smokeTimer -= dt;
+        if (tank.smokeTimer <= 0 && this.particles.length < this.particleCap) {
+          tank.smokeTimer = 0.24;
+          this.particles.push({
+            x: tank.x + (Math.random() - 0.5) * 0.9,
+            y: gy + 1.1,
+            z: tank.z + (Math.random() - 0.5) * 0.9,
+            vx: 0.8 + Math.random() * 0.8,
+            vy: 2.6 + Math.random() * 1.4,
+            vz: 0.4,
+            size: 0.55,
+            endSize: 1.9,
+            life: 0,
+            maxLife: 1.35,
+            color: 0x22262b,
+            kind: 'smoke',
+          });
         }
         continue;
       }
-
-      if (tank.z < northBound || tank.z > southBound) continue;
 
       tank.hitFlash = Math.max(0, tank.hitFlash - dt * 8);
       tank.muzzleFlash = Math.max(0, tank.muzzleFlash - dt * 7);
@@ -2989,7 +3236,7 @@ export class Warthog3DEngine {
 
       if (tank.hp / tank.maxHp < 0.45) {
         tank.smokeTimer -= dt;
-        if (tank.smokeTimer <= 0) {
+        if (tank.smokeTimer <= 0 && this.particles.length < this.particleCap) {
           tank.smokeTimer = 0.16;
           this.particles.push({
             x: tank.x + (Math.random() - 0.5) * 0.8,
@@ -3014,10 +3261,12 @@ export class Warthog3DEngine {
       const canEngageAircraft =
         tank.z < p.z - 6 && tank.z > this.cameraZ - 58 && distPlaneSq < 56 * 56;
 
+      // Local Spatial Hash friendly query (replaces scanning all soldiers!)
+      const nearbySoldiers = this.soldierHash.queryRadius(tank.x, tank.z, 28, this.soldierQueryBuf);
       let nearestFriendly: Soldier3D | null = null;
       let bestDistSq = 28 * 28;
-      for (let j = 0; j < this.soldiers.length; j++) {
-        const s = this.soldiers[j];
+      for (let j = 0; j < nearbySoldiers.length; j++) {
+        const s = nearbySoldiers[j];
         if (!s.alive || s.faction !== 'friendly') continue;
         const dx = s.x - tank.x;
         const dz = s.z - tank.z;
@@ -3029,7 +3278,11 @@ export class Warthog3DEngine {
       }
 
       if (tank.aaChargeTimer <= 0) {
-        if (canEngageAircraft && (!nearestFriendly || tank.targetType === 'aircraft')) {
+        if (tank.role === 'armour_hunter' && nearestFriendly) {
+          tank.targetType = 'friendly';
+        } else if (tank.role === 'anti_air' && canEngageAircraft) {
+          tank.targetType = 'aircraft';
+        } else if (canEngageAircraft && (!nearestFriendly || tank.targetType === 'aircraft')) {
           tank.targetType = 'aircraft';
         } else if (nearestFriendly) {
           tank.targetType = 'friendly';
@@ -3169,42 +3422,51 @@ export class Warthog3DEngine {
     const southBound = this.cameraZ + 26;
     const p = this.plane;
 
+    // Check if an active radar bunker is boosting nearby enemy AA cadence
+    let radarBoost = false;
+    for (let i = 0; i < this.bunkers.length; i++) {
+      const bk = this.bunkers[i];
+      if (bk.alive && bk.role === 'radar' && bk.z >= northBound && bk.z <= southBound) {
+        radarBoost = true;
+        break;
+      }
+    }
+
     for (let i = 0; i < this.bunkers.length; i++) {
       const b = this.bunkers[i];
+      // Active-range check BEFORE terrain height lookup!
+      if (b.z < northBound || b.z > southBound) continue;
       const gy = groundHeightAt(b.x, b.z);
 
       if (!b.alive) {
-        if (b.z > northBound && b.z < southBound) {
-          b.smokeTimer -= dt;
-          if (b.smokeTimer <= 0) {
-            b.smokeTimer = 0.22;
-            this.particles.push({
-              x: b.x + (Math.random() - 0.5) * 2.2,
-              y: gy + 1.2,
-              z: b.z + (Math.random() - 0.5) * 2.2,
-              vx: 0.8 + Math.random() * 0.9,
-              vy: 2.8 + Math.random() * 1.8,
-              vz: 0.4,
-              size: 0.85,
-              endSize: 2.8,
-              life: 0,
-              maxLife: 1.5,
-              color: 0x20242a,
-              kind: 'smoke',
-            });
-          }
+        b.smokeTimer -= dt;
+        if (b.smokeTimer <= 0 && this.particles.length < this.particleCap) {
+          b.smokeTimer = 0.22;
+          this.particles.push({
+            x: b.x + (Math.random() - 0.5) * 2.2,
+            y: gy + 1.2,
+            z: b.z + (Math.random() - 0.5) * 2.2,
+            vx: 0.8 + Math.random() * 0.9,
+            vy: 2.8 + Math.random() * 1.8,
+            vz: 0.4,
+            size: 0.85,
+            endSize: 2.8,
+            life: 0,
+            maxLife: 1.5,
+            color: 0x20242a,
+            kind: 'smoke',
+          });
         }
         continue;
       }
 
-      if (b.z < northBound || b.z > southBound) continue;
       b.hitFlash = Math.max(0, b.hitFlash - dt * 7);
-      b.flakCooldown -= dt;
+      b.flakCooldown -= dt * (radarBoost ? 1.22 : 1.0);
 
       if (b.z < p.z - 8 && b.z > this.cameraZ - 58 && b.flakCooldown <= 0) {
         b.flakPhase += 0.38;
-        const count = 8;
-        const speed = 11.8;
+        const count = b.role === 'command' ? 10 : b.role === 'radar' ? 6 : 8;
+        const speed = b.role === 'flak' ? 13.0 : 11.6;
         for (let k = 0; k < count; k++) {
           const ang = b.flakPhase + (k / count) * Math.PI * 2;
           this.projectiles.push({
@@ -3217,10 +3479,15 @@ export class Warthog3DEngine {
             kind: 'danmaku_orb',
             life: 0,
             maxLife: 5.0,
-            colorHex: k % 2 === 0 ? 0xf59e0b : 0xfb923c,
+            colorHex:
+              b.role === 'radar'
+                ? 0x38bdf8
+                : k % 2 === 0
+                  ? 0xf59e0b
+                  : 0xfb923c,
           });
         }
-        b.flakCooldown = 2.6 + Math.random() * 0.7;
+        b.flakCooldown = (b.role === 'flak' ? 2.25 : 2.65) + Math.random() * 0.65;
         this.sound.playTankAntiAirShot();
       }
     }
@@ -3352,12 +3619,14 @@ export class Warthog3DEngine {
     // Clear all hostile projectiles on Boss kill (arcade catharsis!)
     this.projectiles = this.projectiles.filter((pr) => pr.kind !== 'danmaku_orb' && pr.kind !== 'tank_aa_shell');
 
-    // Drop 4 emerald repair/flow orbs + 1 Supply Pod
-    [-3.2, -1.1, 1.1, 3.2].forEach((ox) => {
+    // Drop 4 distinct high-value pickups (Repair, Ordnance, Shield, Overdrive)
+    const bossDrops: PickupKind[] = ['repair', 'ordnance', 'shield', 'overdrive'];
+    [-3.2, -1.1, 1.1, 3.2].forEach((ox, idx) => {
       this.pickups.push({
         x: boss.x + ox,
         y: gy + 3.0,
         z: boss.z,
+        kind: bossDrops[idx % bossDrops.length],
         life: 0,
         maxLife: 14,
       });
@@ -3632,7 +3901,9 @@ export class Warthog3DEngine {
 
   private detonateBomb(bx: number, bz: number, isClusterMini = false): void {
     const gy = groundHeightAt(bx, bz);
-    const radius = isClusterMini ? BOMB_BLAST_RADIUS * 0.8 : BOMB_BLAST_RADIUS;
+    const radius =
+      (isClusterMini ? BOMB_BLAST_RADIUS * 0.8 : BOMB_BLAST_RADIUS) *
+      this.upgradeMods.bombRadiusMult;
     this.craters.push({ x: bx, z: bz, radius: isClusterMini ? 3.2 : 4.8 });
     this.shakeMagnitude = Math.max(this.shakeMagnitude, this.reducedMotion ? 0.45 : isClusterMini ? 1.1 : 1.75);
     if (!this.reducedMotion && !isClusterMini) {
@@ -3678,9 +3949,10 @@ export class Warthog3DEngine {
       }
     }
 
-    // 1. Fortified Command Bunkers
-    for (let i = 0; i < this.bunkers.length; i++) {
-      const bk = this.bunkers[i];
+    // 1. Fortified Command Bunkers (Spatial Hash query -> deduplicated single-hit!)
+    const bunkerCandidates = this.bunkerHash.queryRadius(bx, bz, radius + 3.2, this.bunkerQueryBuf);
+    for (let i = 0; i < bunkerCandidates.length; i++) {
+      const bk = bunkerCandidates[i];
       if (!bk.alive) continue;
       const dx = bk.x - bx;
       const dz = bk.z - bz;
@@ -3698,9 +3970,10 @@ export class Warthog3DEngine {
       this.doubleBunkerBombHits++;
     }
 
-    // 2. Volatile Fuel Depots -> Chain-Reaction Pops!
-    for (let i = 0; i < this.fuelDepots.length; i++) {
-      const dp = this.fuelDepots[i];
+    // 2. Volatile Fuel Depots -> Chain-Reaction Pops (Spatial Hash query)
+    const depotCandidates = this.depotHash.queryRadius(bx, bz, radius + 3.0, this.depotQueryBuf);
+    for (let i = 0; i < depotCandidates.length; i++) {
+      const dp = depotCandidates[i];
       if (!dp.alive) continue;
       const dx = dp.x - bx;
       const dz = dp.z - bz;
@@ -3709,9 +3982,10 @@ export class Warthog3DEngine {
       }
     }
 
-    // 3. Armored Tanks
-    for (let i = 0; i < this.tanks.length; i++) {
-      const tk = this.tanks[i];
+    // 3. Armored Tanks (Spatial Hash query)
+    const tankCandidates = this.tankHash.queryRadius(bx, bz, radius + 2.4, this.tankQueryBuf);
+    for (let i = 0; i < tankCandidates.length; i++) {
+      const tk = tankCandidates[i];
       if (!tk.alive) continue;
       const dx = tk.x - bx;
       const dz = tk.z - bz;
@@ -3725,9 +3999,10 @@ export class Warthog3DEngine {
       }
     }
 
-    // 4. Infantry
-    for (let i = 0; i < this.soldiers.length; i++) {
-      const s = this.soldiers[i];
+    // 4. Infantry (Spatial Hash query)
+    const soldierCandidates = this.soldierHash.queryRadius(bx, bz, radius + 1.0, this.soldierQueryBuf);
+    for (let i = 0; i < soldierCandidates.length; i++) {
+      const s = soldierCandidates[i];
       if (!s.alive) continue;
       const dx = s.x - bx;
       const dz = s.z - bz;
@@ -3849,11 +4124,18 @@ export class Warthog3DEngine {
     this.craters.push({ x: bunker.x, z: bunker.z, radius: 5.2 });
     this.addCallout(bunker.x, gy + 4.4, bunker.z, `+${pts} BUNKER BREACHED`, '#F59E0B', 1.32);
 
-    [-1.8, 1.8].forEach((ox) => {
+    const bunkerDrops: PickupKind[] =
+      bunker.role === 'command'
+        ? ['ordnance', 'shield']
+        : bunker.role === 'radar'
+          ? ['flow', 'overdrive']
+          : ['repair', 'cache'];
+    [-1.8, 1.8].forEach((ox, idx) => {
       this.pickups.push({
         x: bunker.x + ox,
         y: gy + 2.4,
         z: bunker.z,
+        kind: bunkerDrops[idx % bunkerDrops.length],
         life: 0,
         maxLife: 12,
       });
@@ -3875,6 +4157,8 @@ export class Warthog3DEngine {
 
     for (let i = 0; i < this.projectiles.length; i++) {
       const p = this.projectiles[i];
+      const prevX = p.x;
+      const prevZ = p.z;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
@@ -3903,10 +4187,11 @@ export class Warthog3DEngine {
           }
         }
 
-        // 1. Check Fuel Depot hits (instant volatile chain pop!)
+        // 1. Check Fuel Depot hits (Spatial Hash broad-phase!)
         if (!consumed && p.y <= groundY + 3.0) {
-          for (let dIdx = 0; dIdx < this.fuelDepots.length; dIdx++) {
-            const dp = this.fuelDepots[dIdx];
+          const depots = this.depotHash.querySegment(prevX, prevZ, p.x, p.z, 2.8, this.depotQueryBuf);
+          for (let dIdx = 0; dIdx < depots.length; dIdx++) {
+            const dp = depots[dIdx];
             if (!dp.alive) continue;
             if (Math.abs(p.x - dp.x) < 2.6 && Math.abs(p.z - dp.z) < 2.2) {
               dp.hp -= dmg;
@@ -3923,10 +4208,11 @@ export class Warthog3DEngine {
           }
         }
 
-        // 2. Check Fortified Command Bunkers
+        // 2. Check Fortified Command Bunkers (Spatial Hash broad-phase!)
         if (!consumed && p.y <= groundY + 4.2) {
-          for (let bIdx = 0; bIdx < this.bunkers.length; bIdx++) {
-            const bk = this.bunkers[bIdx];
+          const bunkers = this.bunkerHash.querySegment(prevX, prevZ, p.x, p.z, 4.2, this.bunkerQueryBuf);
+          for (let bIdx = 0; bIdx < bunkers.length; bIdx++) {
+            const bk = bunkers[bIdx];
             if (!bk.alive) continue;
             if (Math.abs(p.x - bk.x) < 3.9 && Math.abs(p.z - bk.z) < 3.9) {
               bk.hp -= dmg;
@@ -3944,10 +4230,11 @@ export class Warthog3DEngine {
           }
         }
 
-        // 3. Check Armored Tanks
+        // 3. Check Armored Tanks (Spatial Hash broad-phase!)
         if (!consumed && p.y <= groundY + 3.2) {
-          for (let t = 0; t < this.tanks.length; t++) {
-            const tank = this.tanks[t];
+          const tanks = this.tankHash.querySegment(prevX, prevZ, p.x, p.z, 3.0, this.tankQueryBuf);
+          for (let t = 0; t < tanks.length; t++) {
+            const tank = tanks[t];
             if (!tank.alive) continue;
             const hitPad = tank.elite ? 2.75 : 2.3;
             if (Math.abs(p.x - tank.x) < hitPad && Math.abs(p.z - tank.z) < hitPad + 0.3) {
@@ -3966,28 +4253,39 @@ export class Warthog3DEngine {
           }
         }
 
-        // 4. Check Soldiers
+        // 4. Check Soldiers (Spatial Hash broad-phase!)
         if (!consumed && p.y <= groundY + 1.8) {
-          for (let sIdx = 0; sIdx < this.soldiers.length; sIdx++) {
-            const s = this.soldiers[sIdx];
+          const soldiers = this.soldierHash.querySegment(prevX, prevZ, p.x, p.z, 1.8, this.soldierQueryBuf);
+          for (let sIdx = 0; sIdx < soldiers.length; sIdx++) {
+            const s = soldiers[sIdx];
             if (!s.alive) continue;
             const dx = p.x - s.x;
             const dz = p.z - s.z;
             if (dx * dx + dz * dz < 1.38 * 1.38) {
-              s.alive = false;
+              s.hp -= dmg;
               consumed = p.kind !== 'laser_bolt'; // Twin Laser pierces infantry!
-              this.spawnSandBurst(s.x, groundY + 0.5, s.z, s.faction === 'friendly' ? 0x38bdf8 : 0xef4444);
+              if (s.hp <= 0) {
+                s.alive = false;
+                this.spawnSandBurst(s.x, groundY + 0.5, s.z, s.faction === 'friendly' ? 0x38bdf8 : 0xef4444);
 
-              if (s.faction === 'enemy') {
-                this.enemiesKilled++;
+                if (s.faction === 'enemy') {
+                  this.enemiesKilled++;
+                  this.shotsHit++;
+                  secStats.shotsHit++;
+                  this.bumpCombo(1);
+                  this.addFlowCharge(2.8);
+                  const pts = this.awardPoints(SCORING.ENEMY_KILLED, true);
+                  const pan = THREE.MathUtils.clamp((s.x - this.plane.x) / 36, -0.65, 0.65);
+                  this.sound.playKillChime(this.combo, pan);
+                  this.addCallout(s.x, groundY + 1.8, s.z, `+${pts}`, '#FBBF24', 0.9);
+                } else {
+                  consumed = true;
+                  this.triggerFriendlyJam(s.x, groundY + 1.6, s.z);
+                }
+              } else if (s.faction === 'enemy') {
                 this.shotsHit++;
                 secStats.shotsHit++;
-                this.bumpCombo(1);
-                this.addFlowCharge(2.8);
-                const pts = this.awardPoints(SCORING.ENEMY_KILLED, true);
-                const pan = THREE.MathUtils.clamp((s.x - this.plane.x) / 36, -0.65, 0.65);
-                this.sound.playKillChime(this.combo, pan);
-                this.addCallout(s.x, groundY + 1.8, s.z, `+${pts}`, '#FBBF24', 0.9);
+                this.spawnSparks(s.x, groundY + 0.9, s.z);
               } else {
                 consumed = true;
                 this.triggerFriendlyJam(s.x, groundY + 1.6, s.z);
@@ -4002,25 +4300,30 @@ export class Warthog3DEngine {
           consumed = true;
         }
       } else if (p.kind === 'friendly_rifle') {
-        for (let sIdx = 0; sIdx < this.soldiers.length; sIdx++) {
-          const s = this.soldiers[sIdx];
+        const enemies = this.soldierHash.querySegment(prevX, prevZ, p.x, p.z, 1.2, this.soldierQueryBuf);
+        for (let sIdx = 0; sIdx < enemies.length; sIdx++) {
+          const s = enemies[sIdx];
           if (!s.alive || s.faction !== 'enemy') continue;
           const dx = p.x - s.x;
           const dz = p.z - s.z;
           if (dx * dx + dz * dz < 0.85 * 0.85) {
-            s.alive = false;
+            s.hp -= 1;
             consumed = true;
-            this.enemyByFriendly++;
-            const pts = this.awardPoints(SCORING.ENEMY_BY_FRIENDLY, true);
-            const gy = groundHeightAt(s.x, s.z);
-            this.spawnSandBurst(s.x, gy + 0.5, s.z, 0x38bdf8);
-            this.addCallout(s.x, gy + 1.8, s.z, `+${pts} ASSIST`, '#38BDF8', 0.92);
+            if (s.hp <= 0) {
+              s.alive = false;
+              this.enemyByFriendly++;
+              const pts = this.awardPoints(SCORING.ENEMY_BY_FRIENDLY, true);
+              const gy = groundHeightAt(s.x, s.z);
+              this.spawnSandBurst(s.x, gy + 0.5, s.z, 0x38bdf8);
+              this.addCallout(s.x, gy + 1.8, s.z, `+${pts} ASSIST`, '#38BDF8', 0.92);
+            }
             break;
           }
         }
       } else if (p.kind === 'enemy_rifle') {
-        for (let sIdx = 0; sIdx < this.soldiers.length; sIdx++) {
-          const s = this.soldiers[sIdx];
+        const friendlies = this.soldierHash.querySegment(prevX, prevZ, p.x, p.z, 1.2, this.soldierQueryBuf);
+        for (let sIdx = 0; sIdx < friendlies.length; sIdx++) {
+          const s = friendlies[sIdx];
           if (!s.alive || s.faction !== 'friendly') continue;
           const dx = p.x - s.x;
           const dz = p.z - s.z;
@@ -4039,8 +4342,9 @@ export class Warthog3DEngine {
           this.detonateTankShell(p.x, p.z);
           consumed = true;
         } else {
-          for (let sIdx = 0; sIdx < this.soldiers.length; sIdx++) {
-            const s = this.soldiers[sIdx];
+          const friendlies = this.soldierHash.queryRadius(p.x, p.z, 2.0, this.soldierQueryBuf);
+          for (let sIdx = 0; sIdx < friendlies.length; sIdx++) {
+            const s = friendlies[sIdx];
             if (!s.alive || s.faction !== 'friendly') continue;
             const dx = p.x - s.x;
             const dz = p.z - s.z;
@@ -4160,6 +4464,7 @@ export class Warthog3DEngine {
 
   private updatePickups(dt: number): void {
     const plane = this.plane;
+    const maxBombsRack = MAX_BOMBS_RACK + this.upgradeMods.extraBombSlots;
     const kept: PickupOrb3D[] = [];
     for (let i = 0; i < this.pickups.length; i++) {
       const orb = this.pickups[i];
@@ -4172,8 +4477,8 @@ export class Warthog3DEngine {
       const dz = plane.z - orb.z;
       const distSq = dx * dx + dz * dz;
 
-      // Fever Mode magnetizes ALL pickups across the entire canyon!
-      const magnetRadius = this.feverActive ? 65 : 13;
+      // Fever Mode magnetizes ALL pickups across the canyon; Magnetic Wingtips doubles base radius!
+      const magnetRadius = this.feverActive ? 65 : 13 * this.upgradeMods.pickupMagnetMult;
       if (distSq < magnetRadius * magnetRadius) {
         const dist = Math.sqrt(distSq) || 1;
         const pullSpeed = this.feverActive ? 44 : 26;
@@ -4182,24 +4487,52 @@ export class Warthog3DEngine {
       }
 
       if (distSq < 2.5 * 2.5 && Math.abs(orb.y - plane.y) < 3.8) {
-        const prevHp = plane.hp;
-        plane.hp = Math.min(plane.maxHp, plane.hp + 15);
-        const healed = plane.hp - prevHp;
-        if (healed > 0) this.lastHullChangeAt = this.elapsedSeconds;
-        this.addFlowCharge(20);
-        const gainedBomb = this.bombsReady < MAX_BOMBS_RACK;
-        if (gainedBomb) {
-          this.bombsReady = Math.min(MAX_BOMBS_RACK, this.bombsReady + 1);
-        }
         this.sound.playPickup();
-        const txt = gainedBomb
-          ? healed > 0
-            ? `+${healed} HULL · +1 MK-82`
-            : '+1 MK-82 · +20% FLOW'
-          : healed > 0
-            ? `+${healed} HULL · +20% FLOW`
-            : '+20% FLOW CHARGE';
-        this.addCallout(plane.x, plane.y + 2.2, plane.z, txt, '#10B981', 1.05);
+        switch (orb.kind) {
+          case 'repair': {
+            const prevHp = plane.hp;
+            plane.hp = Math.min(plane.maxHp, plane.hp + 25);
+            const healed = plane.hp - prevHp;
+            if (healed > 0) this.lastHullChangeAt = this.elapsedSeconds;
+            this.addCallout(
+              plane.x,
+              plane.y + 2.2,
+              plane.z,
+              healed > 0 ? `+${healed} HULL REPAIR` : 'HULL FULL · +100',
+              '#34D399',
+              1.08
+            );
+            if (healed === 0) this.awardPoints(100, true);
+            break;
+          }
+          case 'ordnance': {
+            this.bombsReady = Math.min(maxBombsRack, this.bombsReady + 2);
+            this.addCallout(plane.x, plane.y + 2.2, plane.z, '+2 MK-82 ORDNANCE', '#F59E0B', 1.08);
+            break;
+          }
+          case 'flow': {
+            this.addFlowCharge(35);
+            this.addCallout(plane.x, plane.y + 2.2, plane.z, '+35% FLOW CHARGE', '#C084FC', 1.08);
+            break;
+          }
+          case 'shield': {
+            this.shieldTimer = Math.max(this.shieldTimer, 6.0);
+            this.addCallout(plane.x, plane.y + 2.2, plane.z, 'AEGIS SHIELD (6s)', '#22D3EE', 1.15);
+            break;
+          }
+          case 'overdrive': {
+            this.overdriveTimer = Math.max(this.overdriveTimer, 5.0);
+            this.addCallout(plane.x, plane.y + 2.2, plane.z, 'CANNON OVERDRIVE (5s)', '#F472B6', 1.15);
+            break;
+          }
+          case 'cache':
+          default: {
+            this.bumpCombo(4);
+            const pts = this.awardPoints(250, true);
+            this.addCallout(plane.x, plane.y + 2.2, plane.z, `SCORE CACHE · +${pts}`, '#FDE047', 1.12);
+            break;
+          }
+        }
         continue;
       }
 
@@ -4210,6 +4543,15 @@ export class Warthog3DEngine {
 
   private damageAircraft(amount: number, hx: number, hy: number, hz: number): void {
     const plane = this.plane;
+    if (this.shieldTimer > 0) {
+      // Aegis Energy Shield absorbs impact without breaking combo!
+      this.shieldTimer = Math.max(0, this.shieldTimer - 2.2);
+      plane.invulnTimer = 0.55;
+      this.spawnSparks(hx, hy, hz);
+      this.sound.playArmorHit();
+      this.addCallout(plane.x, plane.y + 2.2, plane.z, 'SHIELD ABSORBED!', '#22D3EE', 1.05);
+      return;
+    }
     plane.hp = Math.max(0, plane.hp - amount);
     this.lastHullChangeAt = this.elapsedSeconds;
     plane.hitFlash = 1;
@@ -4319,10 +4661,18 @@ export class Warthog3DEngine {
       tank.elite ? 1.32 : 1.2
     );
 
+    const tankPickupKinds: PickupKind[] = ['repair', 'ordnance', 'flow', 'shield', 'overdrive', 'cache'];
+    const tankPickupKind: PickupKind =
+      this.plane.hp < this.plane.maxHp * 0.55
+        ? 'repair'
+        : tank.elite
+          ? 'overdrive'
+          : tankPickupKinds[tank.id % tankPickupKinds.length];
     this.pickups.push({
       x: tank.x,
       y: gy + 2.0,
       z: tank.z,
+      kind: tankPickupKind,
       life: 0,
       maxLife: 11,
     });
@@ -4955,7 +5305,7 @@ export class Warthog3DEngine {
     this.projDanmakuHaloInst.instanceMatrix.needsUpdate = true;
     if (this.projDanmakuHaloInst.instanceColor) this.projDanmakuHaloInst.instanceColor.needsUpdate = true;
 
-    // 7b. Pickups
+    // 7b. Distinct Color-Coded Pickups
     let pkIdx = 0;
     for (let i = 0; i < this.pickups.length && pkIdx < MAX_PICKUPS; i++) {
       const pk = this.pickups[i];
@@ -4965,12 +5315,29 @@ export class Warthog3DEngine {
       _dummy.updateMatrix();
       this.pickupCoreInst.setMatrixAt(pkIdx, _dummy.matrix);
       this.pickupHaloInst.setMatrixAt(pkIdx, _dummy.matrix);
+      const pkHex =
+        pk.kind === 'repair'
+          ? 0x34d399
+          : pk.kind === 'ordnance'
+            ? 0xf59e0b
+            : pk.kind === 'flow'
+              ? 0xc084fc
+              : pk.kind === 'shield'
+                ? 0x22d3ee
+                : pk.kind === 'overdrive'
+                  ? 0xf472b6
+                  : 0xfde047;
+      _color.setHex(pkHex);
+      this.pickupCoreInst.setColorAt(pkIdx, _color);
+      this.pickupHaloInst.setColorAt(pkIdx, _color);
       pkIdx++;
     }
     this.pickupCoreInst.count = pkIdx;
     this.pickupHaloInst.count = pkIdx;
     this.pickupCoreInst.instanceMatrix.needsUpdate = true;
     this.pickupHaloInst.instanceMatrix.needsUpdate = true;
+    if (this.pickupCoreInst.instanceColor) this.pickupCoreInst.instanceColor.needsUpdate = true;
+    if (this.pickupHaloInst.instanceColor) this.pickupHaloInst.instanceColor.needsUpdate = true;
 
     // 7c. Falling Bombs
     let bIdx = 0;
@@ -4988,9 +5355,10 @@ export class Warthog3DEngine {
     this.bombInst.count = bIdx;
     this.bombInst.instanceMatrix.needsUpdate = true;
 
-    // 8. Particles
+    // 8. Particles (bounded by active graphics quality tier cap!)
     let pCount = 0;
-    for (let i = 0; i < this.particles.length && pCount < MAX_PARTICLES; i++) {
+    const maxParticlesNow = Math.min(MAX_PARTICLES, this.particleCap);
+    for (let i = 0; i < this.particles.length && pCount < maxParticlesNow; i++) {
       const pt = this.particles[i];
       const t = pt.life / pt.maxLife;
       const sz = Math.max(0.05, pt.size + (pt.endSize - pt.size) * t);
@@ -5178,9 +5546,11 @@ export class Warthog3DEngine {
       focusActive: this.focusActive,
       weaponsJamTimer: this.weaponsJamTimer,
       bombsReady: this.bombsReady,
-      maxBombs: MAX_BOMBS_RACK,
+      maxBombs: MAX_BOMBS_RACK + this.upgradeMods.extraBombSlots,
       bombReloadProgress:
-        this.bombsReady >= MAX_BOMBS_RACK ? 1 : Math.min(1, this.bombReloadTimer / BOMB_RELOAD_SECONDS),
+        this.bombsReady >= MAX_BOMBS_RACK + this.upgradeMods.extraBombSlots
+          ? 1
+          : Math.min(1, this.bombReloadTimer / (BOMB_RELOAD_SECONDS * this.upgradeMods.bombReloadMult)),
       ccipLocked: this.ccipLocked,
       ccipFriendlyDanger: this.ccipFriendlyDanger,
       weaponMutation: this.weaponMutation,
@@ -5191,7 +5561,12 @@ export class Warthog3DEngine {
       throttleMode: this.plane.throttleMode,
       evadeReady: this.evadeCooldown <= 0,
       evadeProgress:
-        this.evadeCooldown <= 0 ? 1 : Math.max(0, 1 - this.evadeCooldown / EVADE_COOLDOWN_SECONDS),
+        this.evadeCooldown <= 0
+          ? 1
+          : Math.max(
+              0,
+              1 - this.evadeCooldown / (EVADE_COOLDOWN_SECONDS * this.upgradeMods.evadeCooldownMult)
+            ),
       liveScore: liveScoreRounded,
       highScore: Math.max(this.highScore, liveScoreRounded),
       currentSector,
@@ -5214,6 +5589,11 @@ export class Warthog3DEngine {
       sectorObjective: this.getCurrentSectorObjective(),
       sectorBanner: this.sectorBanner,
       activeDirectives: this.activeDirectives,
+      encounterPatternTitle: this.currentPatternTitle,
+      shieldTimer: this.shieldTimer,
+      overdriveTimer: this.overdriveTimer,
+      selectedUpgrades: [...this.selectedUpgrades],
+      perfTelemetry: { ...this.perfTelemetry },
       gameMode: this.gameMode,
     });
   }

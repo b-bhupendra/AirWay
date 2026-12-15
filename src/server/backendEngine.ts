@@ -1,6 +1,12 @@
-import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import type { GlobalStanding, LeaderboardEntry, PilotProfileData, PilotRankTitle } from '../game/ranking';
-import { SCORING, type ActionLogEvent, type GameMode, type PilotGrade } from '../game/types';
+import {
+  SCORING,
+  type ActionLogEvent,
+  type GameMode,
+  type PilotGrade,
+  type ValidationStatus,
+} from '../game/types';
 
 export const PLAYABLE_HALF_WIDTH = 31.0;
 export const TERRAIN_HALF_WIDTH = 86.0;
@@ -13,9 +19,24 @@ const BOMB_GRAVITY = 26.5;
 const MIN_SCORE = 0;
 const MAX_SCORE = 5000000;
 const SORTIE_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
+const MAX_IDEMPOTENT_RUNS = 5000;
+
+const ALLOWED_UPGRADE_IDS = new Set([
+  'cannon_overclock',
+  'ccip_smart_fuse',
+  'akatsuki_capacitor',
+  'composite_armor',
+  'escort_beacon',
+  'extra_pylon',
+  'magnet_wingtips',
+  'thruster_cycle',
+]);
+
+// Ephemeral process-scoped fallback secret when SORTIE_SIGNING_SECRET is not provided in env.
+const EPHEMERAL_SIGNING_SECRET = randomBytes(32).toString('hex');
 
 function getSigningSecret(): string {
-  return process.env.SORTIE_SIGNING_SECRET?.trim() || 'timeout-warthog-local-hmac-key-v2';
+  return process.env.SORTIE_SIGNING_SECRET?.trim() || EPHEMERAL_SIGNING_SECRET;
 }
 
 export interface SortieSessionToken {
@@ -54,6 +75,8 @@ export interface SortieEvaluationInput {
   finalScore?: number;
   sortieSeed?: number;
   sortieToken?: string | null;
+  runId?: string;
+  selectedUpgrades?: string[];
   actionLog?: ActionLogEvent[];
 }
 
@@ -68,6 +91,8 @@ export interface SortieEvaluationResult {
   rankLevel: number;
   verified: boolean;
   tokenVerified: boolean;
+  validationStatus: ValidationStatus;
+  submissionId: string;
 }
 
 export interface SortieTelemetryEntry {
@@ -109,9 +134,29 @@ export function sanitizeCallsign(raw: unknown, fallback = 'VIPER-1'): string {
 export function sanitizeUid(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (trimmed.length < 3 || trimmed.length > 64) return null;
+  if (trimmed.length < 3 || trimmed.length > 128) return null;
   if (!/^[a-zA-Z0-9_:-]+$/.test(trimmed)) return null;
   return trimmed;
+}
+
+export function sanitizeRunId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 6 || trimmed.length > 96) return null;
+  if (!/^[a-zA-Z0-9_:-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function sanitizeSelectedUpgrades(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && ALLOWED_UPGRADE_IDS.has(item)) {
+      valid.push(item);
+      if (valid.length >= 16) break;
+    }
+  }
+  return valid;
 }
 
 export function normalizeMode(raw: unknown): GameMode {
@@ -298,10 +343,13 @@ export function evaluateSortie(req: SortieEvaluationInput): SortieEvaluationResu
 
   const logPlausible = isPlausibleActionLog(req.actionLog, elapsed);
   const tokenVerified = verifySortieToken(mode, sortieSeed, req.sortieToken);
-  const withinBounds = claimedCombat <= plausibleCombatMax;
+  const upgrades = sanitizeSelectedUpgrades(req.selectedUpgrades);
+  const upgradeSlack = upgrades.length * 450;
+  const adjustedMax = Math.min(MAX_SCORE, plausibleCombatMax + upgradeSlack);
+  const withinBounds = claimedCombat <= adjustedMax;
 
   const verifiedCombatScore = clampInt(
-    withinBounds ? claimedCombat : plausibleCombatMax,
+    withinBounds ? claimedCombat : adjustedMax,
     MIN_SCORE,
     MAX_SCORE
   );
@@ -309,6 +357,14 @@ export function evaluateSortie(req: SortieEvaluationInput): SortieEvaluationResu
   const grade = computeMissionGrade(finalScore, outcome, friendlyFire, bunkers);
   const rankTitle = computePilotRankTitle(finalScore, bunkers);
   const rankLevel = computePilotRankLevel(rankTitle);
+
+  const validationStatus: ValidationStatus =
+    !withinBounds || !logPlausible
+      ? 'clamped'
+      : tokenVerified
+        ? 'accepted'
+        : 'unverified';
+  const submissionId = sanitizeRunId(req.runId) ?? `sub_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
 
   return {
     callsign,
@@ -319,8 +375,10 @@ export function evaluateSortie(req: SortieEvaluationInput): SortieEvaluationResu
     grade,
     rankTitle,
     rankLevel,
-    verified: withinBounds && logPlausible,
+    verified: validationStatus === 'accepted',
     tokenVerified,
+    validationStatus,
+    submissionId,
   };
 }
 
@@ -518,6 +576,10 @@ class EmbeddedBackendEngine {
     endless: [],
   };
   private profiles = new Map<string, PilotProfileData>();
+  private submittedRuns = new Map<
+    string,
+    { evaluation: SortieEvaluationResult; standing: GlobalStanding; profile: PilotProfileData }
+  >();
 
   private sortBoard(mode: GameMode): void {
     this.boards[mode].sort((a, b) => {
@@ -604,6 +666,15 @@ class EmbeddedBackendEngine {
       return { error: 'valid pilot uid is required' as const };
     }
 
+    const runId = sanitizeRunId(raw.runId);
+    const idempotencyKey = runId ? `${uid}:${runId}` : null;
+    if (idempotencyKey) {
+      const cached = this.submittedRuns.get(idempotencyKey);
+      if (cached) {
+        return cached;
+      }
+    }
+
     const evaluation = evaluateSortie(raw);
     const nowMs = Date.now();
     const board = this.boards[evaluation.mode];
@@ -671,7 +742,15 @@ class EmbeddedBackendEngine {
     });
 
     const standing = this.computeStanding(evaluation.mode, evaluation.finalScore, true, isPersonalBest);
-    return { evaluation, standing, profile };
+    const result = { evaluation, standing, profile };
+    if (idempotencyKey) {
+      if (this.submittedRuns.size >= MAX_IDEMPOTENT_RUNS) {
+        const oldestKey = this.submittedRuns.keys().next().value;
+        if (oldestKey) this.submittedRuns.delete(oldestKey);
+      }
+      this.submittedRuns.set(idempotencyKey, result);
+    }
+    return result;
   }
 
   getProfile(uidRaw: unknown): PilotProfileData | null {

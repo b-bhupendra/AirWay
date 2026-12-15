@@ -8,6 +8,7 @@ import {
   issueSortieSession,
   solveCCIPBallistics,
 } from '../../../../server/backendEngine';
+import { extractBearerToken, verifyFirebaseIdToken } from '../../../../server/firebaseAuthVerify';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -122,9 +123,13 @@ async function handleRequest(
     }
   }
 
-  // Prefer external Go backend if configured and reachable
-  const proxied = await tryProxyToGo(request, subPath, bodyBuffer);
-  if (proxied) return proxied;
+  // Prefer external Go backend only for non-mutating/stateless endpoints if configured and reachable
+  const isAuthenticatedWrite =
+    method === 'POST' && (subPath === 'leaderboard/submit' || subPath === 'pilot/callsign');
+  if (!isAuthenticatedWrite) {
+    const proxied = await tryProxyToGo(request, subPath, bodyBuffer);
+    if (proxied) return proxied;
+  }
 
   const engine = getBackendEngine();
   const sp = request.nextUrl.searchParams;
@@ -139,6 +144,8 @@ async function handleRequest(
       capabilities: [
         'scoring-engine',
         'sortie-hmac-verification',
+        'firebase-id-token-auth',
+        'idempotent-run-validation',
         'leaderboard-binary-rank',
         'terrain-chunk-binary',
         'ccip-ballistics',
@@ -188,11 +195,24 @@ async function handleRequest(
   }
 
   if (method === 'POST' && subPath === 'leaderboard/submit') {
+    const token = extractBearerToken(request.headers.get('authorization'));
+    if (!token) {
+      return jsonWithHeaders({ error: 'authentication required' }, 401);
+    }
+    const verifiedUser = await verifyFirebaseIdToken(token);
+    if (!verifiedUser) {
+      return jsonWithHeaders({ error: 'invalid or expired authentication token' }, 401);
+    }
+
     const parsed = await parseJsonBody(bodyBuffer!);
     if (parsed.error || !parsed.data) {
       return jsonWithHeaders({ error: parsed.error || 'invalid leaderboard submission' }, 400);
     }
-    const result = engine.submitLeaderboard(parsed.data);
+    // Derive uid exclusively from the verified Firebase ID token, never trusting body.uid.
+    const result = engine.submitLeaderboard({
+      ...parsed.data,
+      uid: verifiedUser.uid,
+    });
     if ('error' in result) {
       return jsonWithHeaders({ error: result.error }, 400);
     }
@@ -209,7 +229,15 @@ async function handleRequest(
   }
 
   if (method === 'GET' && subPath === 'pilot/profile') {
-    const profile = engine.getProfile(sp.get('uid'));
+    const token = extractBearerToken(request.headers.get('authorization'));
+    if (!token) {
+      return jsonWithHeaders({ error: 'authentication required' }, 401);
+    }
+    const verifiedUser = await verifyFirebaseIdToken(token);
+    if (!verifiedUser) {
+      return jsonWithHeaders({ error: 'invalid or expired authentication token' }, 401);
+    }
+    const profile = engine.getProfile(verifiedUser.uid);
     if (!profile) {
       return jsonWithHeaders({ error: 'pilot profile not found' }, 404);
     }
@@ -217,11 +245,19 @@ async function handleRequest(
   }
 
   if (method === 'POST' && subPath === 'pilot/callsign') {
+    const token = extractBearerToken(request.headers.get('authorization'));
+    if (!token) {
+      return jsonWithHeaders({ error: 'authentication required' }, 401);
+    }
+    const verifiedUser = await verifyFirebaseIdToken(token);
+    if (!verifiedUser) {
+      return jsonWithHeaders({ error: 'invalid or expired authentication token' }, 401);
+    }
     const parsed = await parseJsonBody(bodyBuffer!);
     if (parsed.error || !parsed.data) {
       return jsonWithHeaders({ error: parsed.error || 'invalid callsign payload' }, 400);
     }
-    const res = engine.updateCallsign(parsed.data.uid, parsed.data.callsign);
+    const res = engine.updateCallsign(verifiedUser.uid, parsed.data.callsign);
     if ('error' in res) {
       return jsonWithHeaders({ error: res.error }, 400);
     }

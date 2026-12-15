@@ -22,7 +22,7 @@ import {
   syncCallsignToGo,
 } from './goClient';
 import { sanitizeProgression } from './progression';
-import { GameMode, PilotGrade, ProgressionState, ScoreBreakdown } from './types';
+import { GameMode, PilotGrade, ProgressionState, ScoreBreakdown, ValidationStatus } from './types';
 
 export type PilotRankTitle =
   | 'Flight Cadet'
@@ -415,8 +415,13 @@ export async function updatePilotCallsignEverywhere(
     }
   }
 
-  // Mirror callsign update to the ranking engine when available
-  void syncCallsignToGo(user.uid, callsign);
+  // Mirror callsign update to the backend engine with verified Firebase ID token
+  try {
+    const idToken = await user.getIdToken();
+    void syncCallsignToGo(idToken, callsign);
+  } catch {
+    // Non-fatal: Firestore remains the canonical source of truth
+  }
 
   return callsign;
 }
@@ -489,17 +494,31 @@ export async function submitSortieScore(
   mode: GameMode,
   breakdown: ScoreBreakdown,
   progression?: ProgressionState
-): Promise<{ standing: GlobalStanding; profile: PilotProfileData }> {
+): Promise<{
+  standing: GlobalStanding;
+  profile: PilotProfileData;
+  validationStatus: ValidationStatus;
+}> {
   const callsign = sanitizeCallsign(rawCallsign, deriveDefaultCallsign(user));
   saveLocalCallsign(callsign);
 
   const colName = leaderboardCollectionName(mode);
   const lbRef = doc(db, colName, user.uid);
 
-  // Authoritatively verify score & plausibility via backend engine when available
-  const goResult = await submitSortieToGo(user.uid, callsign, mode, breakdown);
+  // Authoritatively verify score & plausibility via backend engine with verified Firebase ID token
+  let idToken = '';
+  try {
+    idToken = await user.getIdToken();
+  } catch {
+    idToken = '';
+  }
+  const goResult = idToken
+    ? await submitSortieToGo(idToken, callsign, mode, breakdown)
+    : null;
   const verifiedScore = goResult ? goResult.evaluation.finalScore : breakdown.finalScore;
   const verifiedGrade = goResult ? goResult.evaluation.grade : breakdown.grade;
+  const validationStatus: ValidationStatus =
+    goResult?.evaluation.validationStatus ?? (goResult?.evaluation.verified ? 'accepted' : 'unverified');
   const roundedScore = Math.max(0, Math.min(5000000, Math.round(verifiedScore)));
 
   let isPersonalBest = true;
@@ -631,5 +650,5 @@ export async function submitSortieScore(
   // 3. Query global standing via 1-read histogram (with aggregation fallback)
   const standing = await computeGlobalStanding(mode, roundedScore, true);
   standing.isPersonalBest = isPersonalBest;
-  return { standing, profile: updatedProfile };
+  return { standing, profile: updatedProfile, validationStatus };
 }

@@ -790,10 +790,10 @@ export class Shared3DAssets {
         depthWrite: false,
       })
     );
-    this.matPickupCore = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xecfdf5 }));
+    this.matPickupCore = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
     this.matPickupHalo = this.trackMat(
       new THREE.MeshBasicMaterial({
-        color: 0x10b981,
+        color: 0xffffff,
         transparent: true,
         opacity: 0.62,
         blending: THREE.AdditiveBlending,

@@ -8,6 +8,8 @@ import { BriefingScreen, HangarDrawerTab } from './components/BriefingScreen';
 import { DebriefScreen } from './components/DebriefScreen';
 import { PauseModal } from './components/PauseModal';
 import { TacticalHud } from './components/TacticalHud';
+import { TouchControlsOverlay } from './components/TouchControlsOverlay';
+import { UpgradeDraftModal } from './components/UpgradeDraftModal';
 import { auth, googleProvider } from './firebase';
 import { SoundEngine } from './game/audio';
 import { Warthog3DEngine } from './game/engine3d';
@@ -30,17 +32,27 @@ import {
   submitSortieScore,
   updatePilotCallsignEverywhere,
 } from './game/ranking';
-import { getHighScore, getMutedPreference, saveMutedPreference } from './game/storage';
+import {
+  getHighScore,
+  getMutedPreference,
+  loadGameSettings,
+  saveGameSettings,
+  saveMutedPreference,
+} from './game/storage';
 import {
   BATTLEFIELD_CONFIG,
   CosmeticCoatingId,
   CosmeticPlumeId,
   CosmeticTrailId,
   GameMode,
+  GameSettings,
   GameState,
   HudSnapshot,
   ProgressionState,
+  RunUpgradeId,
+  RunUpgradeOption,
   ScoreBreakdown,
+  ValidationStatus,
 } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -123,14 +135,25 @@ const INITIAL_HUD: HudSnapshot = {
   sectorBanner: null,
   activeDirectives: [],
   gameMode: 'sortie',
+  encounterPatternTitle: '',
+  shieldTimer: 0,
+  overdriveTimer: 0,
+  selectedUpgrades: [],
+  perfTelemetry: null,
 };
 
 export default function App() {
   const [gameState, setGameState] = useState<GameState>('TITLE_MENU');
   const [gameMode, setGameMode] = useState<GameMode>('sortie');
   const [muted, setMuted] = useState<boolean>(() => getMutedPreference());
+  const [settings, setSettings] = useState<GameSettings>(() => loadGameSettings());
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
   const [highScore, setHighScore] = useState<number>(() => getHighScore('sortie'));
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [upgradeDraft, setUpgradeDraft] = useState<{
+    sectorCleared: number;
+    options: RunUpgradeOption[];
+  } | null>(null);
   const [debrief, setDebrief] = useState<ScoreBreakdown | null>(null);
   const [showFullDebrief, setShowFullDebrief] = useState(false);
   const [hangarInitialDrawer, setHangarInitialDrawer] = useState<HangarDrawerTab>(null);
@@ -149,6 +172,7 @@ export default function App() {
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
   const [standing, setStanding] = useState<GlobalStanding | null>(null);
+  const [validationStatus, setValidationStatus] = useState<ValidationStatus | null>(null);
   const [submittingRank, setSubmittingRank] = useState(false);
   const [rankError, setRankError] = useState<string | null>(null);
 
@@ -161,6 +185,7 @@ export default function App() {
   const leaderboardRef = useRef<LeaderboardEntry[]>([]);
   const progressionRef = useRef<ProgressionState>(progression);
   const profileRef = useRef<PilotProfileData | null>(profile);
+  const settingsRef = useRef<GameSettings>(settings);
 
   userRef.current = user;
   callsignRef.current = callsign;
@@ -168,6 +193,7 @@ export default function App() {
   leaderboardRef.current = leaderboard;
   progressionRef.current = progression;
   profileRef.current = profile;
+  settingsRef.current = settings;
 
   if (!soundRef.current) {
     soundRef.current = new SoundEngine(muted);
@@ -224,6 +250,25 @@ export default function App() {
       void refreshLeaderboard(gameMode);
     }
   }, [gameMode, authReady, refreshLeaderboard]);
+
+  // Detect coarse pointer / touch capability for auto touch controls
+  useEffect(() => {
+    const mq = window.matchMedia('(pointer: coarse)');
+    const compute = () =>
+      setIsTouchDevice(mq.matches || navigator.maxTouchPoints > 0 || 'ontouchstart' in window);
+    compute();
+    mq.addEventListener('change', compute);
+    return () => mq.removeEventListener('change', compute);
+  }, []);
+
+  const handleUpdateSettings = useCallback((patch: Partial<GameSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveGameSettings(next);
+      engineRef.current?.applySettings(next);
+      return next;
+    });
+  }, []);
 
   const persistProgression = useCallback((next: ProgressionState) => {
     setProgression(next);
@@ -298,9 +343,14 @@ export default function App() {
     ) => {
       setSubmittingRank(true);
       setRankError(null);
+      setValidationStatus(null);
       try {
         if (activeUser) {
-          const { standing: nextStanding, profile: nextProfile } = await submitSortieScore(
+          const {
+            standing: nextStanding,
+            profile: nextProfile,
+            validationStatus: nextStatus,
+          } = await submitSortieScore(
             activeUser,
             callsignRef.current,
             mode,
@@ -309,6 +359,7 @@ export default function App() {
           );
           setStanding(nextStanding);
           setProfile(nextProfile);
+          setValidationStatus(nextStatus);
           void refreshLeaderboard(mode);
         } else {
           const estimate = await computeGlobalStanding(
@@ -335,6 +386,10 @@ export default function App() {
         onHudUpdate: (snapshot) => {
           setHud(snapshot);
         },
+        onUpgradeDraft: (sectorCleared, options) => {
+          setUpgradeDraft({ sectorCleared, options });
+          setGameState('UPGRADE_SELECTION');
+        },
         onGameOver: (rawBreakdown) => {
           const bestCareerScore = Math.max(
             profileRef.current?.bestScore ?? 0,
@@ -355,6 +410,7 @@ export default function App() {
           };
           setProgression(progResult.next);
           saveLocalProgression(progResult.next);
+          setUpgradeDraft(null);
           setDebrief(enriched);
           setHighScore(enriched.highScore);
           setStanding(null);
@@ -434,9 +490,11 @@ export default function App() {
   const prepareAndLaunch = useCallback(
     (isInstantRelaunch: boolean) => {
       soundRef.current?.unlock();
+      setUpgradeDraft(null);
       setDebrief(null);
       setShowFullDebrief(false);
       setStanding(null);
+      setValidationStatus(null);
       setRankError(null);
       setHangarInitialDrawer(null);
       setGameState('PLAYING');
@@ -447,6 +505,7 @@ export default function App() {
       const startEngineNow = (seed: number, token: string | null) => {
         const engine = ensureEngine();
         if (!engine) return;
+        engine.applySettings(settingsRef.current);
         engine.setCosmeticLoadout(progressionRef.current.equippedCosmetics);
         engine.setProgressionContext({
           baseMultiplier: progressionRef.current.baseMultiplier,
@@ -478,6 +537,17 @@ export default function App() {
   const handleLaunchSortie = useCallback(() => prepareAndLaunch(false), [prepareAndLaunch]);
   const handleInstantRelaunch = useCallback(() => prepareAndLaunch(true), [prepareAndLaunch]);
 
+  const handleSelectUpgrade = useCallback((id: RunUpgradeId) => {
+    engineRef.current?.applySelectedUpgrade(id);
+    setUpgradeDraft(null);
+    setGameState('PLAYING');
+  }, []);
+
+  const handleRetryRankSubmit = useCallback(() => {
+    if (!debrief) return;
+    void syncPostGameStanding(debrief, gameMode, userRef.current, progressionRef.current);
+  }, [debrief, gameMode, syncPostGameStanding]);
+
   const handlePause = useCallback(() => {
     if (gameState !== 'PLAYING') return;
     engineRef.current?.setPaused(true);
@@ -493,9 +563,11 @@ export default function App() {
   const handleReturnToMenu = useCallback(
     (openLoadout = false) => {
       engineRef.current?.stop();
+      setUpgradeDraft(null);
       setDebrief(null);
       setShowFullDebrief(false);
       setStanding(null);
+      setValidationStatus(null);
       setHighScore(getHighScore(gameMode));
       setHangarInitialDrawer(openLoadout ? 'loadout' : null);
       setGameState('TITLE_MENU');
@@ -503,6 +575,17 @@ export default function App() {
     },
     [gameMode, refreshLeaderboard]
   );
+
+  // Auto-pause cleanly when the browser tab loses focus during active flight
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden && gameState === 'PLAYING') {
+        handlePause();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [gameState, handlePause]);
 
   // Global keyboard shortcuts: Pause (Esc/P) + Instant 0-Second Spacebar Re-Launch!
   useEffect(() => {
@@ -524,6 +607,11 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [gameState, handleInstantRelaunch, handlePause, handleResume, showFullDebrief]);
 
+  const showTouchControls =
+    gameState === 'PLAYING' &&
+    (settings.touchControlsMode === 'always' ||
+      (settings.touchControlsMode === 'auto' && isTouchDevice));
+
   const isArenaVisible = gameState !== 'TITLE_MENU';
 
   return (
@@ -534,6 +622,7 @@ export default function App() {
             mode={gameMode}
             highScore={highScore}
             muted={muted}
+            settings={settings}
             currentUid={user?.uid ?? null}
             callsign={callsign}
             profile={profile}
@@ -545,6 +634,7 @@ export default function App() {
             signingIn={signingIn}
             onModeChange={setGameMode}
             onToggleMute={handleToggleMute}
+            onUpdateSettings={handleUpdateSettings}
             onLaunch={handleLaunchSortie}
             onEquipCoating={handleEquipCoating}
             onEquipPlume={handleEquipPlume}
@@ -571,10 +661,26 @@ export default function App() {
               <TacticalHud
                 hud={hud}
                 muted={muted}
+                showPerfOverlay={settings.showPerfOverlay}
                 onToggleMute={handleToggleMute}
                 onPause={handlePause}
                 onTriggerEmp={() => engineRef.current?.triggerFlowPulse()}
                 onDropBomb={() => engineRef.current?.dropBomb()}
+              />
+            )}
+
+            {/* First-Class Multitouch Flight & Combat Overlay */}
+            {showTouchControls && (
+              <TouchControlsOverlay
+                hud={hud}
+                handedness={settings.touchHandedness}
+                onMoveVector={(vx, vz, active) =>
+                  engineRef.current?.setTouchMoveVector(vx, vz, active)
+                }
+                onFireChange={(firing) => engineRef.current?.setTouchFiring(firing)}
+                onDropBomb={() => engineRef.current?.dropBomb()}
+                onTriggerRoll={() => engineRef.current?.triggerBarrelRoll()}
+                onTriggerEmp={() => engineRef.current?.triggerFlowPulse()}
               />
             )}
 
@@ -617,9 +723,9 @@ export default function App() {
               />
             )}
 
-            {/* Subtle bottom-left live control hint (fades out after 8s) */}
+            {/* Subtle bottom-left live control hint (fades out after 8s; hidden when touch controls active) */}
             <AnimatePresence>
-              {gameState === 'PLAYING' && hud.elapsedSeconds < 8 && (
+              {gameState === 'PLAYING' && !showTouchControls && hud.elapsedSeconds < 8 && (
                 <motion.div
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -655,10 +761,22 @@ export default function App() {
             <PauseModal
               key="pause-modal"
               muted={muted}
+              settings={settings}
+              onUpdateSettings={handleUpdateSettings}
               onResume={handleResume}
               onRestart={handleInstantRelaunch}
               onToggleMute={handleToggleMute}
               onReturnToMenu={() => handleReturnToMenu(false)}
+            />
+          )}
+
+          {gameState === 'UPGRADE_SELECTION' && upgradeDraft && (
+            <UpgradeDraftModal
+              key="upgrade-draft-modal"
+              sectorCleared={upgradeDraft.sectorCleared}
+              options={upgradeDraft.options}
+              selectedUpgrades={hud.selectedUpgrades}
+              onSelect={handleSelectUpgrade}
             />
           )}
 
@@ -730,12 +848,14 @@ export default function App() {
               activeDirectives={progression.activeDirectives}
               baseMultiplier={progression.baseMultiplier}
               standing={standing}
+              validationStatus={validationStatus}
               submittingRank={submittingRank}
               rankError={rankError}
               signingIn={signingIn}
               onScoreTick={(step) => soundRef.current?.playDebriefTick(step)}
               onGradeSlam={() => soundRef.current?.playGradeSlam()}
               onSignInAndSubmit={() => void handleSignInAndSubmit()}
+              onRetrySubmit={handleRetryRankSubmit}
               onPlayAgain={handleInstantRelaunch}
               onReturnToMenu={handleReturnToMenu}
             />

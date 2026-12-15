@@ -1,6 +1,58 @@
-import { GameMode } from './types';
+import { GameMode, GameSettings } from './types';
 
 const STORAGE_KEY = 'timeout_warthog_records_v1';
+const SETTINGS_KEY = 'timeout_warthog_settings_v1';
+
+export const DEFAULT_GAME_SETTINGS: GameSettings = {
+  graphicsQuality: 'balanced',
+  reducedMotion: false,
+  touchControlsMode: 'auto',
+  touchHandedness: 'right',
+  showPerfOverlay: false,
+};
+
+export function loadGameSettings(): GameSettings {
+  if (typeof window === 'undefined') return { ...DEFAULT_GAME_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    const prefersReduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!raw) {
+      return { ...DEFAULT_GAME_SETTINGS, reducedMotion: prefersReduced };
+    }
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    return {
+      graphicsQuality:
+        parsed.graphicsQuality === 'performance' ||
+        parsed.graphicsQuality === 'balanced' ||
+        parsed.graphicsQuality === 'high'
+          ? parsed.graphicsQuality
+          : 'balanced',
+      reducedMotion:
+        typeof parsed.reducedMotion === 'boolean' ? parsed.reducedMotion : prefersReduced,
+      touchControlsMode:
+        parsed.touchControlsMode === 'auto' ||
+        parsed.touchControlsMode === 'always' ||
+        parsed.touchControlsMode === 'off'
+          ? parsed.touchControlsMode
+          : 'auto',
+      touchHandedness: parsed.touchHandedness === 'left' ? 'left' : 'right',
+      showPerfOverlay: typeof parsed.showPerfOverlay === 'boolean' ? parsed.showPerfOverlay : false,
+    };
+  } catch {
+    return { ...DEFAULT_GAME_SETTINGS };
+  }
+}
+
+export function saveGameSettings(settings: GameSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage issues
+  }
+}
 
 interface StoredRecords {
   sortieHighScore: number;

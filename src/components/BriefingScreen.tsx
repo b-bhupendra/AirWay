@@ -4,6 +4,7 @@ import {
   BookOpen,
   Check,
   Flame,
+  Gauge,
   Lock,
   LogIn,
   LogOut,
@@ -11,6 +12,7 @@ import {
   Play,
   Radar,
   RotateCcw,
+  SlidersHorizontal,
   Trophy,
   Volume2,
   VolumeX,
@@ -27,8 +29,12 @@ import {
   CosmeticPlumeId,
   CosmeticTrailId,
   GameMode,
+  GameSettings,
+  GraphicsQuality,
   ProgressionState,
   SCORING,
+  TouchControlsMode,
+  TouchHandedness,
 } from '../game/types';
 import type { HangarCameraPreset, HangarHotspotId } from './BriefingHangarCanvas';
 import { LeaderboardPanel } from './LeaderboardPanel';
@@ -40,19 +46,20 @@ const BriefingHangarCanvas = dynamic(
     loading: () => (
       <div className="w-full h-full bg-gradient-to-br from-[#2B2028] via-[#171B2B] to-[#0B0F1A] flex items-center justify-center">
         <span className="font-mono text-xs tracking-widest uppercase text-[#F6B868]/80">
-          Preparing JF-35 Hangar...
+          Preparing A-35 Warthog Hangar...
         </span>
       </div>
     ),
   }
 );
 
-export type HangarDrawerTab = 'loadout' | 'rankings' | 'intel' | null;
+export type HangarDrawerTab = 'loadout' | 'rankings' | 'intel' | 'settings' | null;
 
 interface BriefingScreenProps {
   mode: GameMode;
   highScore: number;
   muted: boolean;
+  settings: GameSettings;
   currentUid: string | null;
   callsign: string;
   profile: PilotProfileData | null;
@@ -64,6 +71,7 @@ interface BriefingScreenProps {
   signingIn: boolean;
   onModeChange: (mode: GameMode) => void;
   onToggleMute: () => void;
+  onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onLaunch: () => void;
   onEquipCoating: (id: CosmeticCoatingId) => void;
   onEquipPlume: (id: CosmeticPlumeId) => void;
@@ -80,6 +88,7 @@ export function BriefingScreen({
   mode,
   highScore,
   muted,
+  settings,
   currentUid,
   callsign,
   profile,
@@ -91,6 +100,7 @@ export function BriefingScreen({
   signingIn,
   onModeChange,
   onToggleMute,
+  onUpdateSettings,
   onLaunch,
   onEquipCoating,
   onEquipPlume,
@@ -129,6 +139,7 @@ export function BriefingScreen({
           equippedCosmetics={progression.equippedCosmetics}
           afterburnerBoost={afterburnerBoost}
           showHotspots={drawer === null}
+          reducedMotionOverride={settings.reducedMotion}
           onSelectHotspot={handleSelectHotspot}
           onToggleAfterburner={() => setAfterburnerBoost((prev) => !prev)}
         />
@@ -197,6 +208,19 @@ export function BriefingScreen({
           >
             <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Intel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleDrawer('settings')}
+            aria-label="Flight settings"
+            className={`h-9 w-9 inline-flex items-center justify-center rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+              drawer === 'settings'
+                ? 'bg-[#F6B868] border-[#F6B868] text-[#0B0F19]'
+                : 'bg-[#0B0F19]/82 border-white/12 text-slate-100 hover:bg-[#151E30]'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
           </button>
 
           {currentUid ? (
@@ -374,14 +398,16 @@ export function BriefingScreen({
             <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
               <div className="flex flex-col">
                 <span className="font-mono text-[10px] uppercase tracking-widest text-[#F6B868]">
-                  JF-35 Akatsuki Hangar
+                  A-35 Warthog Akatsuki Hangar
                 </span>
                 <h2 className="font-display text-2xl font-bold text-white leading-tight">
                   {drawer === 'loadout'
                     ? 'Cosmetics & Airframe Loadout'
                     : drawer === 'rankings'
                       ? 'Global Pilot Rankings'
-                      : 'Tactical Intel & Scoring'}
+                      : drawer === 'settings'
+                        ? 'Flight & Graphics Settings'
+                        : 'Tactical Intel & Scoring'}
                 </h2>
               </div>
               <button
@@ -662,6 +688,149 @@ export function BriefingScreen({
                       Focus · Fever EMP Detonation.
                     </p>
                   </section>
+                </div>
+              )}
+
+              {drawer === 'settings' && (
+                <div className="flex flex-col gap-4 text-xs">
+                  <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-white">Graphics Quality</div>
+                        <div className="text-[11px] text-slate-400">
+                          Scales DPR, shadows, and canyon visual detail
+                        </div>
+                      </div>
+                      <div className="inline-flex rounded-lg bg-[#060911] border border-white/10 p-0.5">
+                        {(
+                          [
+                            ['performance', 'Perf'],
+                            ['balanced', 'Balanced'],
+                            ['high', 'High'],
+                          ] as Array<[GraphicsQuality, string]>
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            onClick={() => onUpdateSettings({ graphicsQuality: value })}
+                            className={`px-2.5 h-7 rounded-md font-semibold cursor-pointer ${
+                              settings.graphicsQuality === value
+                                ? 'bg-[#F6B868] text-[#0B0F19]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
+                      <div>
+                        <div className="font-semibold text-white">Touch Controls</div>
+                        <div className="text-[11px] text-slate-400">
+                          Multitouch virtual stick & fire buttons
+                        </div>
+                      </div>
+                      <div className="inline-flex rounded-lg bg-[#060911] border border-white/10 p-0.5">
+                        {(
+                          [
+                            ['auto', 'Auto'],
+                            ['always', 'Always'],
+                            ['off', 'Off'],
+                          ] as Array<[TouchControlsMode, string]>
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            onClick={() => onUpdateSettings({ touchControlsMode: value })}
+                            className={`px-2.5 h-7 rounded-md font-semibold cursor-pointer ${
+                              settings.touchControlsMode === value
+                                ? 'bg-[#F6B868] text-[#0B0F19]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
+                      <div>
+                        <div className="font-semibold text-white">Touch Handedness</div>
+                        <div className="text-[11px] text-slate-400">
+                          Choose flight stick side on touchscreens
+                        </div>
+                      </div>
+                      <div className="inline-flex rounded-lg bg-[#060911] border border-white/10 p-0.5">
+                        {(
+                          [
+                            ['right', 'Right'],
+                            ['left', 'Left'],
+                          ] as Array<[TouchHandedness, string]>
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            onClick={() => onUpdateSettings({ touchHandedness: value })}
+                            className={`px-3 h-7 rounded-md font-semibold cursor-pointer ${
+                              settings.touchHandedness === value
+                                ? 'bg-[#F6B868] text-[#0B0F19]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ reducedMotion: !settings.reducedMotion })}
+                    className="flex items-center justify-between rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 px-4 py-3 cursor-pointer"
+                  >
+                    <div className="text-left">
+                      <div className="font-semibold text-white">Reduced Motion & Shake</div>
+                      <div className="text-[11px] text-slate-400">
+                        Softens camera shake and hangar hover motion
+                      </div>
+                    </div>
+                    <span
+                      className={`font-mono font-bold ${
+                        settings.reducedMotion ? 'text-emerald-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {settings.reducedMotion ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({ showPerfOverlay: !settings.showPerfOverlay })
+                    }
+                    className="flex items-center justify-between rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 px-4 py-3 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 text-left">
+                      <Gauge className="w-4 h-4 text-slate-400 shrink-0" />
+                      <div>
+                        <div className="font-semibold text-white">Developer Perf Overlay</div>
+                        <div className="text-[11px] text-slate-400">
+                          Show simulation step time & spatial hash counters
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`font-mono font-bold ${
+                        settings.showPerfOverlay ? 'text-emerald-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {settings.showPerfOverlay ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
                 </div>
               )}
             </div>

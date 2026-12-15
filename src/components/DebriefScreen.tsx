@@ -21,6 +21,7 @@ import {
   PilotGrade,
   ScoreBreakdown,
   SectorMedal,
+  ValidationStatus,
 } from '../game/types';
 
 interface DebriefScreenProps {
@@ -32,12 +33,14 @@ interface DebriefScreenProps {
   activeDirectives: ActiveDirective[];
   baseMultiplier: number;
   standing: GlobalStanding | null;
+  validationStatus?: ValidationStatus | null;
   submittingRank: boolean;
   rankError: string | null;
   signingIn: boolean;
   onScoreTick?: (step: number) => void;
   onGradeSlam?: () => void;
   onSignInAndSubmit: () => void;
+  onRetrySubmit?: () => void;
   onPlayAgain: () => void;
   onReturnToMenu: (openLoadout?: boolean) => void;
 }
@@ -72,12 +75,14 @@ export function DebriefScreen({
   activeDirectives,
   baseMultiplier,
   standing,
+  validationStatus = null,
   submittingRank,
   rankError,
   signingIn,
   onScoreTick,
   onGradeSlam,
   onSignInAndSubmit,
+  onRetrySubmit,
   onPlayAgain,
   onReturnToMenu,
 }: DebriefScreenProps) {
@@ -278,19 +283,52 @@ export function DebriefScreen({
               Verifying sortie & computing global standing...
             </span>
           ) : rankError ? (
-            <span className="text-xs text-rose-400">{rankError}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+              <span className="text-xs text-rose-400">{rankError}</span>
+              {onRetrySubmit && (
+                <button
+                  type="button"
+                  onClick={onRetrySubmit}
+                  className="h-7 px-3 rounded-md bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 text-xs font-semibold text-white cursor-pointer"
+                >
+                  Retry Submit
+                </button>
+              )}
+            </div>
           ) : currentUid && standing ? (
-            <div className="flex items-center gap-3">
-              <Award className="w-5 h-5 text-amber-400 shrink-0" />
-              <div className="flex flex-col">
-                <span className="text-sm font-bold text-white font-mono">
-                  Global Rank #{standing.rank} of {standing.totalPlayers}{' '}
-                  <span className="text-emerald-400">· Top {standing.topPercentile}%</span>
-                </span>
-                <span className="text-xs text-slate-400">
-                  {callsign} · {profile?.rankTitle ?? 'Flight Cadet'}
-                </span>
+            <div className="flex items-center justify-between gap-3 w-full">
+              <div className="flex items-center gap-3">
+                <Award className="w-5 h-5 text-amber-400 shrink-0" />
+                <div className="flex flex-col">
+                  <span className="text-sm font-bold text-white font-mono">
+                    Global Rank #{standing.rank} of {standing.totalPlayers}{' '}
+                    <span className="text-emerald-400">· Top {standing.topPercentile}%</span>
+                  </span>
+                  <span className="text-xs text-slate-400">
+                    {callsign} · {profile?.rankTitle ?? 'Flight Cadet'}
+                    {breakdown.selectedUpgrades && breakdown.selectedUpgrades.length > 0
+                      ? ` · ${breakdown.selectedUpgrades.length} Field Modules`
+                      : ''}
+                  </span>
+                </div>
               </div>
+              {validationStatus && (
+                <span
+                  className={`font-mono text-[10px] font-bold uppercase px-2 py-0.5 rounded border shrink-0 ${
+                    validationStatus === 'accepted'
+                      ? 'text-emerald-300 border-emerald-400/50 bg-emerald-500/12'
+                      : validationStatus === 'clamped'
+                        ? 'text-amber-300 border-amber-400/50 bg-amber-500/12'
+                        : 'text-slate-300 border-white/15 bg-white/[0.05]'
+                  }`}
+                >
+                  {validationStatus === 'accepted'
+                    ? 'Verified'
+                    : validationStatus === 'clamped'
+                      ? 'Adjusted'
+                      : 'Recorded'}
+                </span>
+              )}
             </div>
           ) : (
             <>

@@ -25,6 +25,7 @@ interface BriefingHangarCanvasProps {
   equippedCosmetics: EquippedCosmetics;
   afterburnerBoost: boolean;
   showHotspots: boolean;
+  reducedMotionOverride?: boolean;
   onSelectHotspot: (id: HangarHotspotId) => void;
   onToggleAfterburner: () => void;
 }
@@ -476,18 +477,21 @@ export function BriefingHangarCanvas({
   equippedCosmetics,
   afterburnerBoost,
   showHotspots,
+  reducedMotionOverride = false,
   onSelectHotspot,
   onToggleAfterburner,
 }: BriefingHangarCanvasProps) {
-  const [reducedMotion, setReducedMotion] = useState(false);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    setReducedMotion(mq.matches);
-    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    setPrefersReducedMotion(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+
+  const reducedMotion = reducedMotionOverride || prefersReducedMotion;
 
   const fallbackBackdrop = (
     <div className="absolute inset-0 bg-gradient-to-br from-[#2B2028] via-[#171B2B] to-[#0B0F1A]">
@@ -513,7 +517,7 @@ export function BriefingHangarCanvas({
             state.gl.domElement.setAttribute('role', 'img');
             state.gl.domElement.setAttribute(
               'aria-label',
-              'Interactive 3D JF-35 Akatsuki stealth aircraft over a golden-hour desert canyon. Drag to rotate, click hotspots to inspect, or click aircraft to ignite afterburners.'
+              'Interactive 3D A-35 Warthog Akatsuki stealth strike aircraft over a golden-hour desert canyon. Drag to rotate, click hotspots to inspect, or click aircraft to ignite afterburners.'
             );
             state.gl.domElement.style.touchAction = 'none';
           }}

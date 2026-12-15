@@ -1,4 +1,4 @@
-export type GameState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
+export type GameState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'UPGRADE_SELECTION' | 'GAME_OVER';
 
 export type GameMode = 'sortie' | 'endless';
 
@@ -11,6 +11,71 @@ export type ThrottleMode = 'BOOST' | 'CRUISE' | 'BRAKE';
 export type SectorMedal = 'GOLD' | 'SILVER' | 'BRONZE' | 'NONE';
 
 export type WeaponMutationKind = 'cluster_mk82' | 'twin_laser' | 'wingman_drone';
+
+export type PickupKind = 'repair' | 'ordnance' | 'flow' | 'shield' | 'overdrive' | 'cache';
+
+export type EncounterPatternKind =
+  | 'infantry_advance'
+  | 'armour_column'
+  | 'flak_corridor'
+  | 'crossfire'
+  | 'elite_assault'
+  | 'command_encounter'
+  | 'sector_boss';
+
+export type SquadState = 'ADVANCE' | 'HOLD' | 'ENGAGE' | 'FLANK' | 'SUPPRESSED';
+
+export type SoldierRole = 'rifle' | 'heavy' | 'scout' | 'flanker';
+
+export type TankRole = 'anti_air' | 'armour_hunter' | 'heavy';
+
+export type BunkerRole = 'flak' | 'command' | 'radar';
+
+export type RunUpgradeId =
+  | 'cannon_overclock'
+  | 'ccip_smart_fuse'
+  | 'akatsuki_capacitor'
+  | 'composite_armor'
+  | 'escort_beacon'
+  | 'extra_pylon'
+  | 'magnet_wingtips'
+  | 'thruster_cycle';
+
+export interface RunUpgradeOption {
+  id: RunUpgradeId;
+  title: string;
+  category: 'CANNON' | 'ORDNANCE' | 'FEVER' | 'AIRFRAME' | 'SUPPORT' | 'UTILITY';
+  summary: string;
+  maxStacks: number;
+  accentHex: string;
+}
+
+export type GraphicsQuality = 'performance' | 'balanced' | 'high';
+
+export type TouchControlsMode = 'auto' | 'always' | 'off';
+
+export type TouchHandedness = 'right' | 'left';
+
+export interface GameSettings {
+  graphicsQuality: GraphicsQuality;
+  reducedMotion: boolean;
+  touchControlsMode: TouchControlsMode;
+  touchHandedness: TouchHandedness;
+  showPerfOverlay: boolean;
+}
+
+export interface PerfTelemetry {
+  simStepMs: number;
+  droppedSteps: number;
+  activeSoldiers: number;
+  activeTanks: number;
+  activeBunkers: number;
+  activeProjectiles: number;
+  spatialQueries: number;
+  spatialCandidates: number;
+}
+
+export type ValidationStatus = 'accepted' | 'clamped' | 'unverified';
 
 export type CosmeticCoatingId =
   | 'have_glass'
@@ -218,6 +283,8 @@ export interface ScoreBreakdown {
   highScore: number;
   outcome: 'MISSION_COMPLETE' | 'SQUADS_LOST' | 'AIRCRAFT_DESTROYED' | 'SORTIE_ABORTED';
   sectorsCleared: number;
+  runId: string;
+  selectedUpgrades: RunUpgradeId[];
   sortieSeed: number;
   sortieToken: string | null;
   actionLog: ActionLogEvent[];
@@ -299,5 +366,10 @@ export interface HudSnapshot {
   sectorObjective: SectorObjectiveSnapshot;
   sectorBanner: { title: string; subtitle: string; medal?: SectorMedal } | null;
   activeDirectives: ActiveDirective[];
+  encounterPatternTitle: string;
+  shieldTimer: number;
+  overdriveTimer: number;
+  selectedUpgrades: RunUpgradeId[];
+  perfTelemetry: PerfTelemetry;
   gameMode: GameMode;
 }

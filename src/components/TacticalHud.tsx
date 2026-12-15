@@ -1,12 +1,24 @@
 'use client';
 
-import { CheckCircle2, Circle, Flame, Pause, ShieldAlert, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import {
+  CheckCircle2,
+  Circle,
+  Flame,
+  Pause,
+  Shield,
+  ShieldAlert,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { HudSnapshot } from '../game/types';
 
 interface TacticalHudProps {
   hud: HudSnapshot;
   muted: boolean;
+  showPerfOverlay?: boolean;
   onToggleMute: () => void;
   onPause: () => void;
   onTriggerEmp: () => void;
@@ -23,6 +35,7 @@ function mutationLabel(kind: HudSnapshot['weaponMutation']): string {
 export function TacticalHud({
   hud,
   muted,
+  showPerfOverlay = false,
   onToggleMute,
   onPause,
   onTriggerEmp,
@@ -49,11 +62,11 @@ export function TacticalHud({
   return (
     <>
       {/* Minimal Corner-Anchored Top HUD (Zero backdrop-blur over WebGL!) */}
-      <header className="pointer-events-none fixed top-0 inset-x-0 z-20 px-4 pt-3 flex items-start justify-between gap-3 select-none">
-        {/* Top-Left: Score, Live Combo Multiplier, Canyon Skim & Active Mutation */}
-        <div className="pointer-events-auto flex flex-col gap-1.5 min-w-[190px]">
-          <div className="rounded-xl bg-[#0B1017]/88 border border-white/12 px-3.5 py-2 shadow-lg">
-            <div className="flex items-baseline justify-between gap-3">
+      <header className="pointer-events-none fixed top-0 inset-x-0 z-20 px-2.5 sm:px-4 pt-2.5 sm:pt-3 flex items-start justify-between gap-2 sm:gap-3 select-none">
+        {/* Top-Left: Score, Live Combo Multiplier, Canyon Skim & Active Buffs */}
+        <div className="pointer-events-auto flex flex-col gap-1.5 min-w-[145px] sm:min-w-[190px]">
+          <div className="rounded-xl bg-[#0B1017]/88 border border-white/12 px-3 sm:px-3.5 py-2 shadow-lg">
+            <div className="flex items-baseline justify-between gap-2 sm:gap-3">
               <span className="font-mono text-[10px] uppercase tracking-widest text-slate-400">
                 Score
               </span>
@@ -61,8 +74,8 @@ export function TacticalHud({
                 Base x{hud.baseMultiplier.toFixed(1)}
               </span>
             </div>
-            <div className="flex items-baseline gap-2">
-              <span className="font-mono tabular-nums text-2xl font-bold text-amber-400 leading-none">
+            <div className="flex items-baseline gap-1.5 sm:gap-2">
+              <span className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-amber-400 leading-none">
                 {hud.liveScore.toLocaleString()}
               </span>
               {hud.comboMultiplier > 1 && (
@@ -71,19 +84,43 @@ export function TacticalHud({
                 </span>
               )}
               {hud.canyonSkimActive && (
-                <span className="font-mono text-[11px] font-bold text-cyan-300">
+                <span className="hidden sm:inline font-mono text-[11px] font-bold text-cyan-300">
                   SKIM x1.5
                 </span>
               )}
             </div>
-            <div className="mt-1 flex items-center gap-2 text-[10px] font-mono text-slate-400">
+            <div className="mt-1 flex items-center gap-1.5 sm:gap-2 text-[10px] font-mono text-slate-400">
               <span>Allies {hud.friendliesAlive}</span>
               <span>·</span>
               <span>Tanks {hud.tanksRemaining}</span>
-              <span>·</span>
-              <span>{hud.airspeedKnots} KTS</span>
+              <span className="hidden sm:inline">·</span>
+              <span className="hidden sm:inline">{hud.airspeedKnots} KTS</span>
+              {hud.selectedUpgrades.length > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="text-amber-300">MOD {hud.selectedUpgrades.length}</span>
+                </>
+              )}
             </div>
           </div>
+
+          {/* Active Aegis Shield / Overdrive Pickups */}
+          {(hud.shieldTimer > 0 || hud.overdriveTimer > 0) && (
+            <div className="flex flex-wrap gap-1.5">
+              {hud.shieldTimer > 0 && (
+                <div className="rounded-lg bg-cyan-950/92 border border-cyan-400/65 px-2.5 py-1 inline-flex items-center gap-1.5 font-mono text-[10px] font-bold text-cyan-200 shadow">
+                  <Shield className="w-3 h-3 text-cyan-300" />
+                  <span>AEGIS {hud.shieldTimer.toFixed(1)}s</span>
+                </div>
+              )}
+              {hud.overdriveTimer > 0 && (
+                <div className="rounded-lg bg-rose-950/92 border border-rose-400/65 px-2.5 py-1 inline-flex items-center gap-1.5 font-mono text-[10px] font-bold text-rose-200 shadow">
+                  <Zap className="w-3 h-3 text-rose-300" />
+                  <span>OVERDRIVE {hud.overdriveTimer.toFixed(1)}s</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Active 8s Weapon Mutation Bar */}
           <AnimatePresence>
@@ -141,19 +178,27 @@ export function TacticalHud({
           </AnimatePresence>
         </div>
 
-        {/* Top-Center: Compact Sector Progress, Mandatory Primary Objective & Boss HP */}
-        <div className="flex flex-col items-center gap-1.5 max-w-md w-full">
-          <div className="rounded-xl bg-[#0B1017]/88 border border-white/12 px-4 py-2 w-full shadow-lg">
-            <div className="flex items-center justify-between gap-3 text-[11px] font-mono">
-              <span className="font-bold text-amber-300">{sectorHeading}</span>
+        {/* Top-Center: Compact Sector Progress, Encounter Pattern, Mandatory Primary Objective & Boss HP */}
+        <div className="flex flex-col items-center gap-1.5 max-w-md w-full min-w-0">
+          <div className="rounded-xl bg-[#0B1017]/88 border border-white/12 px-3 sm:px-4 py-2 w-full shadow-lg">
+            <div className="flex items-center justify-between gap-2 sm:gap-3 text-[10px] sm:text-[11px] font-mono">
+              <span className="font-bold text-amber-300 truncate">
+                {sectorHeading}
+                {hud.encounterPatternTitle ? (
+                  <span className="hidden md:inline text-slate-400 font-normal">
+                    {' '}
+                    · {hud.encounterPatternTitle}
+                  </span>
+                ) : null}
+              </span>
               <span
-                className={
+                className={`truncate ${
                   obj.primaryDone
                     ? 'text-emerald-400 font-bold'
                     : obj.gateHolding
                       ? 'text-rose-400 font-bold animate-pulse'
                       : 'text-slate-200 font-semibold'
-                }
+                }`}
               >
                 {obj.gateHolding ? 'ORBIT HOLD · ' : ''}
                 {obj.primaryLabel}
@@ -447,6 +492,22 @@ export function TacticalHud({
             {c.text}
           </div>
         ))}
+
+        {/* 6. Opt-In Developer Performance Telemetry Overlay (Off by default) */}
+        {showPerfOverlay && hud.perfTelemetry && (
+          <div className="fixed bottom-3 right-3 z-20 rounded-lg bg-[#0B1017]/90 border border-white/14 px-3 py-2 font-mono text-[10px] text-slate-300 shadow-lg leading-relaxed">
+            <div className="text-amber-300 font-bold">
+              SIM {hud.perfTelemetry.simStepMs.toFixed(2)}ms · DROP {hud.perfTelemetry.droppedSteps}
+            </div>
+            <div>
+              INF {hud.perfTelemetry.activeSoldiers} · TNK {hud.perfTelemetry.activeTanks} · BNK{' '}
+              {hud.perfTelemetry.activeBunkers} · PRJ {hud.perfTelemetry.activeProjectiles}
+            </div>
+            <div className="text-slate-400">
+              HASH Q:{hud.perfTelemetry.spatialQueries} / C:{hud.perfTelemetry.spatialCandidates}
+            </div>
+          </div>
+        )}
       </div>
     </>
   );
