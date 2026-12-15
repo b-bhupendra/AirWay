@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { SoundEngine } from './audio';
 import {
   buildMk82BombGeometry,
@@ -226,6 +230,8 @@ export class Warthog3DEngine {
   private reducedMotion: boolean;
 
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private assets: Shared3DAssets;
@@ -314,6 +320,9 @@ export class Warthog3DEngine {
   private elapsedSeconds = 0;
   private hudSyncTimer = 0;
   private shakeMagnitude = 0;
+  private hitStopTimer = 0;
+  private fovPunch = 0;
+  private camRoll = 0;
   private friendlyFireFlash = 0;
   private nextId = 1;
 
@@ -434,6 +443,21 @@ export class Warthog3DEngine {
     const h = Math.max(240, rect.height || window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(42, w / h, 1, 340);
     this.renderer.setSize(w, h, false);
+
+    // 3b. HDR Selective-Threshold Bloom Post-Processing (skipped on software WebGL)
+    if (!this.isSoftwareGl) {
+      const rt = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+        samples: 4,
+      });
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.composer.setSize(w, h);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.36, 0.42, 0.88);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+    }
 
     // 4. Mount Fuji Sunrise-to-Sunset 3-Point Atmospheric Lighting Rig
     const hemi = new THREE.HemisphereLight(0xb8c8f5, 0x9c6244, 1.02);
@@ -801,6 +825,7 @@ export class Warthog3DEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.composer?.setSize(w, h);
   };
 
   private bindEvents(): void {
@@ -839,6 +864,7 @@ export class Warthog3DEngine {
     this.terrainTextures.bumpMap.dispose();
     this.terrainTextures.roughnessMap.dispose();
     this.envRT?.dispose();
+    this.composer?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);
@@ -1431,11 +1457,19 @@ export class Warthog3DEngine {
     const dt = Math.min(0.055, Math.max(0.001, rawDt));
 
     if (!this.paused) {
-      this.update(dt);
+      if (this.hitStopTimer > 0) {
+        this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
+      } else {
+        this.update(dt);
+      }
     }
 
     this.syncSceneVisuals(dt);
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (this.running) {
       this.scheduleNextTick();
@@ -2352,6 +2386,9 @@ export class Warthog3DEngine {
     const gy = groundHeightAt(bx, bz);
     this.craters.push({ x: bx, z: bz, radius: 4.8 });
     this.shakeMagnitude = Math.max(this.shakeMagnitude, this.reducedMotion ? 0.45 : 1.75);
+    if (!this.reducedMotion) {
+      this.fovPunch = -1.6;
+    }
 
     // Expanding 3D golden-amber fiery ground shockwave ring
     const swGeo = new THREE.RingGeometry(0.75, 1.0, 36);
@@ -2527,6 +2564,10 @@ export class Warthog3DEngine {
     this.comboTimer = 1;
     this.flowCharge = Math.min(100, this.flowCharge + 28);
     this.shakeMagnitude = Math.max(this.shakeMagnitude, this.reducedMotion ? 0.45 : 1.6);
+    if (!this.reducedMotion) {
+      this.hitStopTimer = Math.max(this.hitStopTimer, 0.032);
+      this.fovPunch = -2.1;
+    }
     if (!byBomb) {
       this.sound.playBombDetonation(true);
     }
@@ -3183,9 +3224,10 @@ export class Warthog3DEngine {
   private syncSceneVisuals(dt: number): void {
     const p = this.plane;
 
-    // 1. 2.5D Angled Tactical Overhead Camera Choreography with subtle Airspeed FOV response
+    // 1. 2.5D Angled Tactical Overhead Camera Choreography with subtle Airspeed FOV & Banking Roll
     this.camX = THREE.MathUtils.damp(this.camX, p.x * 0.24, 6.5, dt);
-    const targetFov = 42 + (p.speedMultiplier - 1.0) * 9.5;
+    this.fovPunch = THREE.MathUtils.damp(this.fovPunch, 0, 9, dt);
+    const targetFov = 42 + (p.speedMultiplier - 1.0) * 9.5 + this.fovPunch;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
@@ -3200,6 +3242,10 @@ export class Warthog3DEngine {
 
     this.camera.position.set(this.camX + shakeX, 45 + shakeY, this.cameraZ + 38);
     this.camera.lookAt(this.camX * 0.55, 0.5, this.cameraZ - 14);
+    if (!this.reducedMotion) {
+      this.camRoll = THREE.MathUtils.damp(this.camRoll, -p.bankAngle * 0.08, 7, dt);
+      this.camera.rotation.z += this.camRoll;
+    }
 
     // Move shadow-casting golden-hour directional sun & sunlit dust motes along with corridor
     this.keyLight.position.set(this.camX + 46, 52, this.cameraZ + 18);

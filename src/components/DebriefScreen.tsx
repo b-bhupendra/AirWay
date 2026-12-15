@@ -1,4 +1,7 @@
+'use client';
+
 import { ArrowLeft, Award, LogIn, RotateCcw, Trophy } from 'lucide-react';
+import { motion } from 'motion/react';
 import { GlobalStanding, PilotProfileData } from '../game/ranking';
 import { GameMode, PilotGrade, SCORING, ScoreBreakdown } from '../game/types';
 
@@ -111,18 +114,31 @@ export function DebriefScreen({
   ];
 
   return (
-    <div
-      className="fixed inset-0 z-30 bg-[#0D1217]/92 flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.2 }}
+      className="fixed inset-0 z-30 bg-[#090D13]/84 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="debrief-title"
     >
-      <div className="w-full max-w-2xl bg-[#161D24] border border-slate-700/80 rounded-xl p-6 sm:p-7 flex flex-col gap-5 shadow-2xl my-auto">
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 18 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.97, y: 10 }}
+        transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+        className="w-full max-w-2xl bg-[#111722]/94 backdrop-blur-xl border border-white/12 rounded-2xl p-6 sm:p-7 flex flex-col gap-5 shadow-[0_24px_80px_rgba(0,0,0,0.68)] my-auto"
+      >
         {/* Header with Mission Grade & Score */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-4">
           <div className="flex items-center gap-4">
-            <div
-              className={`h-16 w-16 shrink-0 rounded-xl border flex flex-col items-center justify-center ${gradeAccent(
+            <motion.div
+              initial={{ scale: 1.45, rotate: -8, opacity: 0 }}
+              animate={{ scale: 1, rotate: 0, opacity: 1 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 20, delay: 0.12 }}
+              className={`h-16 w-16 shrink-0 rounded-xl border flex flex-col items-center justify-center shadow-lg ${gradeAccent(
                 breakdown.grade
               )}`}
             >
@@ -132,7 +148,7 @@ export function DebriefScreen({
               <span className="font-display text-3xl font-bold leading-none">
                 {breakdown.grade}
               </span>
-            </div>
+            </motion.div>
 
             <div className="flex flex-col gap-0.5">
               <span className="text-xs font-semibold tracking-wider text-amber-400">
@@ -249,26 +265,32 @@ export function DebriefScreen({
         </div>
 
         {/* Actions */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-slate-800">
-          <button
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-white/10">
+          <motion.button
             type="button"
             onClick={onReturnToMenu}
-            className="h-11 px-5 inline-flex items-center justify-center gap-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-amber-400"
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.97 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 24 }}
+            className="h-11 px-5 inline-flex items-center justify-center gap-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-amber-400"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Briefing & Rankings</span>
-          </button>
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
             onClick={onPlayAgain}
-            className="h-11 px-7 inline-flex items-center justify-center gap-2 rounded-lg bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-[#14191F] font-display text-xl font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-white"
+            whileHover={{ scale: 1.03, y: -1 }}
+            whileTap={{ scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 24 }}
+            className="h-11 px-7 inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-amber-400 to-amber-500 hover:brightness-110 text-[#0E141C] font-display text-xl font-bold tracking-wide shadow-[0_6px_22px_rgba(245,158,11,0.3)] cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-white"
           >
             <RotateCcw className="w-4 h-4" />
             <span>Fly Again</span>
-          </button>
+          </motion.button>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

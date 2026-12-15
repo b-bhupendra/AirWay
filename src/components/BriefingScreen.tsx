@@ -12,6 +12,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useRef, useState } from 'react';
 import { LeaderboardEntry, PilotProfileData } from '../game/ranking';
 import { GameMode, SCORING } from '../game/types';
@@ -156,7 +157,12 @@ export function BriefingScreen({
       {/* Main 2-Column Briefing + Global Rankings Layout */}
       <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-6 lg:px-10 py-4 lg:py-7 grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-10 items-center">
         {/* Left Column: Stealth Jet Showcase, Mission Objective, Mode Selector & Launch CTA */}
-        <section className="lg:col-span-7 flex flex-col gap-5">
+        <motion.section
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+          className="lg:col-span-7 flex flex-col gap-5"
+        >
           <div className="flex flex-col gap-2.5">
             <p className="text-xs font-semibold tracking-wider text-[#F6B868]">
               JF-35 Akatsuki · 5th-Gen Stealth Bombing & Scroll-Hell Sortie
@@ -209,29 +215,31 @@ export function BriefingScreen({
           {/* Interactive Sortie Mode Segmented Control */}
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-semibold text-slate-400">Mission Division</span>
-            <div className="inline-flex w-fit p-1 rounded-lg bg-[#121726]/90 border border-slate-800">
-              <button
-                type="button"
-                onClick={() => onModeChange('sortie')}
-                className={`px-4 py-2 text-sm font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#F6B868] ${
-                  mode === 'sortie'
-                    ? 'bg-gradient-to-r from-[#F6B868] to-[#E88A72] text-[#131726]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                8-Sector Bombing Sortie
-              </button>
-              <button
-                type="button"
-                onClick={() => onModeChange('endless')}
-                className={`px-4 py-2 text-sm font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#F6B868] ${
-                  mode === 'endless'
-                    ? 'bg-gradient-to-r from-[#F6B868] to-[#E88A72] text-[#131726]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Endless Escalation
-              </button>
+            <div className="inline-flex w-fit p-1 rounded-lg bg-[#0D121F]/90 backdrop-blur-sm border border-white/10">
+              {(['sortie', 'endless'] as const).map((m) => {
+                const active = mode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => onModeChange(m)}
+                    className={`relative px-4 py-2 text-sm font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#F6B868] ${
+                      active ? 'text-[#131726]' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="briefing-mode-pill"
+                        transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                        className="absolute inset-0 rounded-md bg-gradient-to-r from-[#F6B868] to-[#E88A72] shadow-[0_2px_12px_rgba(246,184,104,0.35)]"
+                      />
+                    )}
+                    <span className="relative z-10">
+                      {m === 'sortie' ? '8-Sector Bombing Sortie' : 'Endless Escalation'}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
             <p className="text-xs text-slate-400">
               {mode === 'sortie'
@@ -242,14 +250,17 @@ export function BriefingScreen({
 
           {/* Primary Action & Masterful Flight Controls */}
           <div className="flex flex-col sm:flex-row sm:items-center gap-5 pt-0.5">
-            <button
+            <motion.button
               type="button"
               onClick={onLaunch}
-              className="h-12 px-8 inline-flex items-center justify-center gap-2.5 rounded-lg bg-gradient-to-r from-[#F6B868] via-[#F2A66B] to-[#E88274] hover:brightness-110 active:brightness-95 text-[#131726] font-display text-2xl font-bold tracking-wide transition-all cursor-pointer whitespace-nowrap shadow-lg shadow-[#E88274]/20 focus-visible:outline-2 focus-visible:outline-white"
+              whileHover={{ scale: 1.03, y: -2 }}
+              whileTap={{ scale: 0.96 }}
+              transition={{ type: 'spring', stiffness: 460, damping: 24 }}
+              className="h-12 px-8 inline-flex items-center justify-center gap-2.5 rounded-lg bg-gradient-to-r from-[#F6B868] via-[#F2A66B] to-[#E88274] hover:brightness-110 text-[#131726] font-display text-2xl font-bold tracking-wide cursor-pointer whitespace-nowrap shadow-[0_10px_30px_rgba(232,130,116,0.34)] focus-visible:outline-2 focus-visible:outline-white"
             >
               <Play className="w-5 h-5 fill-current" />
               <span>Launch Sortie</span>
-            </button>
+            </motion.button>
 
             <div className="flex flex-col gap-1.5 text-xs text-slate-300">
               <div className="flex items-center gap-2">
@@ -262,35 +273,50 @@ export function BriefingScreen({
               </div>
             </div>
           </div>
-        </section>
+        </motion.section>
 
         {/* Right Column: Tabbed Global Rankings & Mission Scoring */}
-        <aside className="lg:col-span-5 bg-[#161B2C]/92 backdrop-blur-sm border border-slate-800/90 rounded-xl p-5 sm:p-6 flex flex-col gap-5">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3.5">
-            <div className="inline-flex p-0.5 rounded-lg bg-[#101422] border border-slate-800">
+        <motion.aside
+          initial={{ opacity: 0, y: 18 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+          className="lg:col-span-5 bg-[#121726]/86 backdrop-blur-md border border-white/10 rounded-2xl p-5 sm:p-6 flex flex-col gap-5 shadow-[0_20px_60px_rgba(0,0,0,0.45)]"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3.5">
+            <div className="inline-flex p-0.5 rounded-lg bg-[#0B0F1A]/90 border border-white/10">
               <button
                 type="button"
                 onClick={() => setRightTab('rankings')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  rightTab === 'rankings'
-                    ? 'bg-gradient-to-r from-[#F6B868] to-[#E88A72] text-[#131726]'
-                    : 'text-slate-300 hover:text-white'
+                className={`relative px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  rightTab === 'rankings' ? 'text-[#131726]' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                <Trophy className="w-3.5 h-3.5" />
-                <span>Global Rankings</span>
+                {rightTab === 'rankings' && (
+                  <motion.span
+                    layoutId="briefing-tab-pill"
+                    transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                    className="absolute inset-0 rounded-md bg-gradient-to-r from-[#F6B868] to-[#E88A72]"
+                  />
+                )}
+                <Trophy className="w-3.5 h-3.5 relative z-10" />
+                <span className="relative z-10">Global Rankings</span>
               </button>
               <button
                 type="button"
                 onClick={() => setRightTab('briefing')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  rightTab === 'briefing'
-                    ? 'bg-gradient-to-r from-[#F6B868] to-[#E88A72] text-[#131726]'
-                    : 'text-slate-300 hover:text-white'
+                className={`relative px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  rightTab === 'briefing' ? 'text-[#131726]' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                <Crosshair className="w-3.5 h-3.5" />
-                <span>Scoring & Targets</span>
+                {rightTab === 'briefing' && (
+                  <motion.span
+                    layoutId="briefing-tab-pill"
+                    transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                    className="absolute inset-0 rounded-md bg-gradient-to-r from-[#F6B868] to-[#E88A72]"
+                  />
+                )}
+                <Crosshair className="w-3.5 h-3.5 relative z-10" />
+                <span className="relative z-10">Scoring & Targets</span>
               </button>
             </div>
 
@@ -340,7 +366,7 @@ export function BriefingScreen({
               </div>
             </div>
           )}
-        </aside>
+        </motion.aside>
       </main>
     </div>
   );

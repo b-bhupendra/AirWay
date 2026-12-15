@@ -1,6 +1,7 @@
 'use client';
 
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BriefingScreen } from './components/BriefingScreen';
 import { DebriefScreen } from './components/DebriefScreen';
@@ -328,7 +329,8 @@ export default function App() {
   const isArenaVisible = gameState !== 'TITLE_MENU';
 
   return (
-    <div className="min-h-screen w-full bg-[#14191F] text-slate-100 overflow-hidden">
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen w-full bg-[#14191F] text-slate-100 overflow-hidden">
       {gameState === 'TITLE_MENU' && (
         <BriefingScreen
           mode={gameMode}
@@ -374,7 +376,7 @@ export default function App() {
           <div className="pointer-events-none absolute inset-0 overflow-hidden select-none z-10">
             {hud.holdFireScreenPos && gameState === 'PLAYING' && (
               <div
-                className="absolute -translate-x-1/2 -translate-y-full font-mono text-xs font-bold tracking-wider text-red-500 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+                className="absolute -translate-x-1/2 -translate-y-full px-2 py-0.5 rounded bg-red-950/85 border border-red-500/70 font-mono text-[11px] font-bold tracking-widest text-red-300 shadow-[0_2px_10px_rgba(220,38,38,0.45)]"
                 style={{
                   left: `${hud.holdFireScreenPos.x}px`,
                   top: `${hud.holdFireScreenPos.y - 10}px`,
@@ -387,7 +389,7 @@ export default function App() {
             {hud.callouts.map((c) => (
               <div
                 key={c.id}
-                className="absolute -translate-x-1/2 -translate-y-1/2 font-mono font-bold whitespace-nowrap drop-shadow-[0_2px_3px_rgba(0,0,0,0.92)]"
+                className="absolute -translate-x-1/2 -translate-y-1/2 font-mono font-bold tabular-nums whitespace-nowrap drop-shadow-[0_2px_4px_rgba(0,0,0,0.94)]"
                 style={{
                   left: `${c.screenX}px`,
                   top: `${c.screenY}px`,
@@ -400,6 +402,26 @@ export default function App() {
               </div>
             ))}
           </div>
+
+          {/* Boost & Precision Focus peripheral flight vignettes */}
+          {gameState === 'PLAYING' && hud.throttleMode === 'BOOST' && (
+            <div
+              className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-200"
+              style={{
+                background:
+                  'radial-gradient(ellipse at center, rgba(16,185,129,0) 58%, rgba(16,185,129,0.14) 100%)',
+              }}
+            />
+          )}
+          {gameState === 'PLAYING' && hud.focusActive && (
+            <div
+              className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-150"
+              style={{
+                background:
+                  'radial-gradient(circle at center, rgba(56,189,248,0) 52%, rgba(56,189,248,0.18) 100%)',
+              }}
+            />
+          )}
 
           {/* Damage / Friendly Fire radial edge flash */}
           {hud.friendlyFireFlash > 0.03 && (
@@ -414,11 +436,24 @@ export default function App() {
           )}
 
           {/* Subtle bottom-left live control hint (fades out after first 9s) */}
-          {gameState === 'PLAYING' && hud.elapsedSeconds < 9 && (
-            <div className="pointer-events-none absolute bottom-4 left-4 z-10 bg-[#14191F]/90 border border-slate-700/80 rounded-md px-3 py-1.5 text-xs text-slate-200">
-              Fly / Dive / Brake: WASD or Mouse · Cannon: Space / Left-Click · Drop Mk-82: F / Right-Click · Roll: C · Focus: Shift · EMP: E
-            </div>
-          )}
+          <AnimatePresence>
+            {gameState === 'PLAYING' && hud.elapsedSeconds < 9 && (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 6 }}
+                transition={{ duration: 0.25 }}
+                className="pointer-events-none absolute bottom-4 left-4 z-10 bg-[#0B1017]/85 backdrop-blur-md border border-white/15 rounded-lg px-3.5 py-2 text-xs text-slate-200 shadow-lg"
+              >
+                Fly / Dive / Brake: <span className="font-mono text-amber-300">WASD</span> or Mouse · Cannon:{' '}
+                <span className="font-mono text-amber-300">Space</span> / Left-Click · Mk-82:{' '}
+                <span className="font-mono text-amber-300">F</span> / Right-Click · Roll:{' '}
+                <span className="font-mono text-amber-300">C</span> · Focus:{' '}
+                <span className="font-mono text-amber-300">Shift</span> · EMP:{' '}
+                <span className="font-mono text-sky-300">E</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* WebGL Context Lost Recovery Notice */}
           {contextLost && (
@@ -434,32 +469,37 @@ export default function App() {
         </div>
       </div>
 
-      {gameState === 'PAUSED' && (
-        <PauseModal
-          muted={muted}
-          onResume={handleResume}
-          onRestart={handleRestart}
-          onToggleMute={handleToggleMute}
-          onReturnToMenu={handleReturnToMenu}
-        />
-      )}
+      <AnimatePresence>
+        {gameState === 'PAUSED' && (
+          <PauseModal
+            key="pause-modal"
+            muted={muted}
+            onResume={handleResume}
+            onRestart={handleRestart}
+            onToggleMute={handleToggleMute}
+            onReturnToMenu={handleReturnToMenu}
+          />
+        )}
 
-      {gameState === 'GAME_OVER' && debrief && (
-        <DebriefScreen
-          breakdown={debrief}
-          mode={gameMode}
-          currentUid={user?.uid ?? null}
-          callsign={callsign}
-          profile={profile}
-          standing={standing}
-          submittingRank={submittingRank}
-          rankError={rankError}
-          signingIn={signingIn}
-          onSignInAndSubmit={() => void handleSignInAndSubmit()}
-          onPlayAgain={handleRestart}
-          onReturnToMenu={handleReturnToMenu}
-        />
-      )}
+        {gameState === 'GAME_OVER' && debrief && (
+          <DebriefScreen
+            key="debrief-screen"
+            breakdown={debrief}
+            mode={gameMode}
+            currentUid={user?.uid ?? null}
+            callsign={callsign}
+            profile={profile}
+            standing={standing}
+            submittingRank={submittingRank}
+            rankError={rankError}
+            signingIn={signingIn}
+            onSignInAndSubmit={() => void handleSignInAndSubmit()}
+            onPlayAgain={handleRestart}
+            onReturnToMenu={handleReturnToMenu}
+          />
+        )}
+      </AnimatePresence>
     </div>
+    </MotionConfig>
   );
 }
