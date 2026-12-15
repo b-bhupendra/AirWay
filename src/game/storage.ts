@@ -1,0 +1,68 @@
+import { GameMode } from './types';
+
+const STORAGE_KEY = 'timeout_warthog_records_v1';
+
+interface StoredRecords {
+  sortieHighScore: number;
+  endlessHighScore: number;
+  muted: boolean;
+}
+
+const DEFAULT_RECORDS: StoredRecords = {
+  sortieHighScore: 0,
+  endlessHighScore: 0,
+  muted: false,
+};
+
+function readRecords(): StoredRecords {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_RECORDS };
+    const parsed = JSON.parse(raw) as Partial<StoredRecords>;
+    return {
+      sortieHighScore: typeof parsed.sortieHighScore === 'number' ? parsed.sortieHighScore : 0,
+      endlessHighScore: typeof parsed.endlessHighScore === 'number' ? parsed.endlessHighScore : 0,
+      muted: typeof parsed.muted === 'boolean' ? parsed.muted : false,
+    };
+  } catch {
+    return { ...DEFAULT_RECORDS };
+  }
+}
+
+function writeRecords(records: StoredRecords): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+  } catch {
+    // Ignore storage quota or sandbox restrictions
+  }
+}
+
+export function getHighScore(mode: GameMode): number {
+  const records = readRecords();
+  return mode === 'sortie' ? records.sortieHighScore : records.endlessHighScore;
+}
+
+export function saveHighScore(mode: GameMode, score: number): { highScore: number; isNew: boolean } {
+  const records = readRecords();
+  const prev = mode === 'sortie' ? records.sortieHighScore : records.endlessHighScore;
+  if (score > prev) {
+    if (mode === 'sortie') {
+      records.sortieHighScore = score;
+    } else {
+      records.endlessHighScore = score;
+    }
+    writeRecords(records);
+    return { highScore: score, isNew: true };
+  }
+  return { highScore: prev, isNew: false };
+}
+
+export function getMutedPreference(): boolean {
+  return readRecords().muted;
+}
+
+export function saveMutedPreference(muted: boolean): void {
+  const records = readRecords();
+  records.muted = muted;
+  writeRecords(records);
+}

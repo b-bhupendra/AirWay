@@ -1,0 +1,166 @@
+{
+  "entities": {
+    "PilotScore": {
+      "title": "PilotScore",
+      "description": "Public global leaderboard entry storing a pilot's personal best bombing sortie score for a game mode. Contains zero PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the pilot"
+        },
+        "callsign": {
+          "type": "string",
+          "description": "Public pilot callsign displayed on the global leaderboard (2-20 alphanumeric/space/hyphen/underscore chars)"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["sortie", "endless"],
+          "description": "Game mode for this leaderboard entry"
+        },
+        "score": {
+          "type": "integer",
+          "description": "Personal best score achieved in this mode"
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["S+", "S", "A", "B", "C"],
+          "description": "Mission performance grade"
+        },
+        "bunkersDestroyed": {
+          "type": "integer",
+          "description": "Fortified command bunkers destroyed during the sortie"
+        },
+        "tanksDestroyed": {
+          "type": "integer",
+          "description": "Enemy main battle tanks destroyed during the sortie"
+        },
+        "enemiesKilled": {
+          "type": "integer",
+          "description": "Enemy infantry neutralized during the sortie"
+        },
+        "grazeCount": {
+          "type": "integer",
+          "description": "Near-miss projectile grazes performed"
+        },
+        "maxCombo": {
+          "type": "integer",
+          "description": "Highest combat combo streak reached"
+        },
+        "sectorsCleared": {
+          "type": "integer",
+          "description": "Number of canyon sectors cleared"
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the entry is publicly visible on the global ranking table"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the pilot's first entry for this mode was recorded"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the entry was last updated"
+        }
+      },
+      "required": [
+        "uid",
+        "callsign",
+        "mode",
+        "score",
+        "grade",
+        "bunkersDestroyed",
+        "tanksDestroyed",
+        "enemiesKilled",
+        "grazeCount",
+        "maxCombo",
+        "sectorsCleared",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PilotProfile": {
+      "title": "PilotProfile",
+      "description": "Owner-private pilot career record tracking callsign, cumulative bombing stats, and rank title.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "callsign": {
+          "type": "string",
+          "description": "Preferred pilot callsign"
+        },
+        "totalSorties": {
+          "type": "integer",
+          "description": "Total completed sorties"
+        },
+        "totalBunkersDestroyed": {
+          "type": "integer",
+          "description": "Lifetime fortified bunkers destroyed"
+        },
+        "totalBombsDropped": {
+          "type": "integer",
+          "description": "Lifetime Mk-82 bombs dropped"
+        },
+        "bestScore": {
+          "type": "integer",
+          "description": "All-time personal best score"
+        },
+        "rankTitle": {
+          "type": "string",
+          "description": "Earned military pilot rank title"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated"
+        }
+      },
+      "required": [
+        "uid",
+        "callsign",
+        "totalSorties",
+        "totalBunkersDestroyed",
+        "totalBombsDropped",
+        "bestScore",
+        "rankTitle",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "auth": {
+    "providers": ["google.com"]
+  },
+  "firestore": {
+    "/leaderboard_sortie/{userId}": {
+      "schema": {
+        "$ref": "#/entities/PilotScore"
+      },
+      "description": "Global leaderboard entries for 8-Sector Bombing Sortie mode keyed by pilot UID. Zero PII; supports single-field indexed score ranking and global percentile counts."
+    },
+    "/leaderboard_endless/{userId}": {
+      "schema": {
+        "$ref": "#/entities/PilotScore"
+      },
+      "description": "Global leaderboard entries for Endless Escalation mode keyed by pilot UID. Zero PII; supports single-field indexed score ranking and global percentile counts."
+    },
+    "/pilotProfiles/{userId}": {
+      "schema": {
+        "$ref": "#/entities/PilotProfile"
+      },
+      "description": "Private career profile per authenticated pilot keyed by Firebase Auth UID. Strictly owner-only."
+    }
+  }
+}

@@ -1,0 +1,248 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny catch-all for any unmatched path
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidCallsign(cs) {
+      return cs is string && cs.size() >= 2 && cs.size() <= 20 && cs.matches('^[a-zA-Z0-9 _-]+$');
+    }
+
+    function isValidGrade(grade) {
+      return grade in ['S+', 'S', 'A', 'B', 'C'];
+    }
+
+    function isValidRankTitle(title) {
+      return title in [
+        'Flight Cadet',
+        'Strike Pilot',
+        'Viper Wingman',
+        'Iron Ace',
+        'Canyon Legend',
+        'Supreme Wing Commander'
+      ];
+    }
+
+    function isBoundedInt(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidPilotScore(data, expectedMode) {
+      return data.keys().hasAll([
+          'uid',
+          'callsign',
+          'mode',
+          'score',
+          'grade',
+          'bunkersDestroyed',
+          'tanksDestroyed',
+          'enemiesKilled',
+          'grazeCount',
+          'maxCombo',
+          'sectorsCleared',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'callsign',
+          'mode',
+          'score',
+          'grade',
+          'bunkersDestroyed',
+          'tanksDestroyed',
+          'enemiesKilled',
+          'grazeCount',
+          'maxCombo',
+          'sectorsCleared',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidCallsign(data.callsign)
+        && data.mode == expectedMode
+        && isBoundedInt(data.score, -50000, 5000000)
+        && isValidGrade(data.grade)
+        && isBoundedInt(data.bunkersDestroyed, 0, 5000)
+        && isBoundedInt(data.tanksDestroyed, 0, 10000)
+        && isBoundedInt(data.enemiesKilled, 0, 50000)
+        && isBoundedInt(data.grazeCount, 0, 100000)
+        && isBoundedInt(data.maxCombo, 0, 10000)
+        && isBoundedInt(data.sectorsCleared, 0, 1000)
+        && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPilotProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'callsign',
+          'totalSorties',
+          'totalBunkersDestroyed',
+          'totalBombsDropped',
+          'bestScore',
+          'rankTitle',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'callsign',
+          'totalSorties',
+          'totalBunkersDestroyed',
+          'totalBombsDropped',
+          'bestScore',
+          'rankTitle',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidCallsign(data.callsign)
+        && isBoundedInt(data.totalSorties, 0, 100000)
+        && isBoundedInt(data.totalBunkersDestroyed, 0, 500000)
+        && isBoundedInt(data.totalBombsDropped, 0, 5000000)
+        && isBoundedInt(data.bestScore, -50000, 5000000)
+        && isValidRankTitle(data.rankTitle)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Global Sortie Leaderboard (Zero PII, Bounded Public List, Owner Write)
+    // ===============================================================
+    match /leaderboard_sortie/{userId} {
+      allow get: if isValidId(userId)
+        && (isOwner(userId) || (resource != null && resource.data.isPublic == true));
+
+      allow list: if isAuthenticated()
+        || (request.query.limit != null && request.query.limit <= 50);
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPilotScore(request.resource.data, 'sortie')
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.mode == resource.data.mode
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && isValidPilotScore(request.resource.data, 'sortie')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'callsign',
+          'score',
+          'grade',
+          'bunkersDestroyed',
+          'tanksDestroyed',
+          'enemiesKilled',
+          'grazeCount',
+          'maxCombo',
+          'sectorsCleared',
+          'isPublic',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // ===============================================================
+    // Global Endless Leaderboard (Zero PII, Bounded Public List, Owner Write)
+    // ===============================================================
+    match /leaderboard_endless/{userId} {
+      allow get: if isValidId(userId)
+        && (isOwner(userId) || (resource != null && resource.data.isPublic == true));
+
+      allow list: if isAuthenticated()
+        || (request.query.limit != null && request.query.limit <= 50);
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPilotScore(request.resource.data, 'endless')
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.mode == resource.data.mode
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && isValidPilotScore(request.resource.data, 'endless')
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'callsign',
+          'score',
+          'grade',
+          'bunkersDestroyed',
+          'tanksDestroyed',
+          'enemiesKilled',
+          'grazeCount',
+          'maxCombo',
+          'sectorsCleared',
+          'isPublic',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // ===============================================================
+    // Private Pilot Career Profiles (Strictly Owner-Only)
+    // ===============================================================
+    match /pilotProfiles/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidPilotProfile(request.resource.data)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && isValidPilotProfile(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'callsign',
+          'totalSorties',
+          'totalBunkersDestroyed',
+          'totalBombsDropped',
+          'bestScore',
+          'rankTitle',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "TimeOut: Warthog",
+  "description": "Top-down A-10 Warthog close-air-support desert strafing game with dynamic banking gunnery, armored tanks, skirmishing squads, and tactical scoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
