@@ -17,6 +17,8 @@
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^2.4.0",
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
     "@types/three": "^0.187.0",
     "dotenv": "^17.2.3",
     "eslint": "^10.17.0",

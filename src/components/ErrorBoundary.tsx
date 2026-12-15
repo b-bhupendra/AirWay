@@ -41,8 +41,8 @@ export class ErrorBoundary extends Component<Props, State> {
       }
 
       return (
-        <div className="min-h-screen w-full bg-[#14191F] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-[#161D24] border border-slate-700 rounded-xl p-6 flex flex-col gap-4">
+        <div className="min-h-screen w-full bg-[#0B0F1A] text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-[#111722] border border-white/12 rounded-2xl p-6 flex flex-col gap-4 shadow-2xl">
             <h1 className="font-display text-3xl font-bold text-amber-400">
               System Interrupt
             </h1>

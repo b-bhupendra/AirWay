@@ -424,6 +424,11 @@ export class Warthog3DEngine {
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.style.cursor = 'crosshair';
     this.renderer.domElement.style.touchAction = 'none';
+    this.renderer.domElement.setAttribute('role', 'img');
+    this.renderer.domElement.setAttribute(
+      'aria-label',
+      'TimeOut: Warthog interactive 3D desert canyon close air support battlefield'
+    );
     this.container.appendChild(this.renderer.domElement);
 
     // 2. Scene, Mount Fuji Sunrise-to-Sunset Horizon Haze & Mandatory RoomEnvironment PBR reflections

@@ -1,4 +1,7 @@
+'use client';
+
 import { Check, Edit2, LogIn, RefreshCw, Trophy } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useState } from 'react';
 import { LeaderboardEntry, PilotProfileData, sanitizeCallsign } from '../game/ranking';
 import { GameMode, PilotGrade } from '../game/types';
@@ -65,7 +68,7 @@ export function LeaderboardPanel({
   return (
     <div className="flex flex-col gap-4">
       {/* Pilot Identity & Callsign Strip */}
-      <div className="flex items-center justify-between gap-3 bg-[#10161C] border border-slate-800 rounded-lg px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-3 bg-[#090D16]/75 border border-white/10 rounded-lg px-3.5 py-2.5">
         {currentUid ? (
           <div className="flex items-center justify-between gap-2 w-full min-w-0">
             <div className="flex flex-col min-w-0">
@@ -81,21 +84,21 @@ export function LeaderboardPanel({
                       if (e.key === 'Escape') setEditing(false);
                     }}
                     aria-label="Pilot Callsign"
-                    className="h-7 w-36 px-2 rounded bg-[#18212A] border border-amber-500/60 text-xs font-mono font-bold text-white focus:outline-none"
+                    className="h-9 w-36 px-2.5 rounded-md bg-[#131A26] border border-amber-400/70 text-xs font-mono font-bold text-white focus-visible:outline-2 focus-visible:outline-amber-400"
                   />
                   <button
                     type="button"
                     disabled={savingCallsign}
                     onClick={() => void handleSave()}
-                    className="h-7 px-2 rounded bg-amber-500 hover:bg-amber-400 text-[#14191F] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    className="h-9 px-3 rounded-md bg-amber-400 hover:bg-amber-300 text-[#0B0F19] text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-white"
                   >
-                    <Check className="w-3 h-3" />
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Save</span>
                   </button>
                 </div>
               ) : (
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-mono text-sm font-bold text-amber-400 truncate">
+                  <span className="font-mono text-sm font-bold text-[#F6B868] truncate">
                     {callsign}
                   </span>
                   <button
@@ -104,60 +107,66 @@ export function LeaderboardPanel({
                       setDraftCallsign(callsign);
                       setEditing(true);
                     }}
+                    aria-label="Edit Pilot Callsign"
                     title="Edit Pilot Callsign"
-                    className="text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-100 hover:bg-white/[0.08] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
                   >
-                    <Edit2 className="w-3.5 h-3.5" />
+                    <Edit2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               )}
-              <span className="text-[11px] text-slate-400 truncate">
+              <span className="text-[11px] text-slate-300 truncate">
                 {profile?.rankTitle ?? 'Flight Cadet'}
                 {myIndex >= 0 ? ` · Global #${myIndex + 1}` : ' · Complete a sortie to rank'}
               </span>
             </div>
 
-            <button
+            <motion.button
               type="button"
               onClick={onRefresh}
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.92 }}
+              aria-label="Refresh global rankings"
               title="Refresh global rankings"
-              className="h-8 w-8 shrink-0 flex items-center justify-center rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+              className="h-9 w-9 shrink-0 flex items-center justify-center rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            </button>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </motion.button>
           </div>
         ) : (
           <div className="flex items-center justify-between gap-3 w-full">
             <div className="flex flex-col">
-              <span className="text-xs font-semibold text-slate-200">Post to Global Rankings</span>
+              <span className="text-xs font-semibold text-slate-100">Post to Global Rankings</span>
               <span className="text-[11px] text-slate-400">
                 Sign in with Google to earn pilot ranks & compare globally
               </span>
             </div>
-            <button
+            <motion.button
               type="button"
               disabled={signingIn}
               onClick={onSignIn}
-              className="h-8 px-3 shrink-0 inline-flex items-center gap-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-[#14191F] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+              whileHover={{ scale: 1.03 }}
+              whileTap={{ scale: 0.96 }}
+              className="h-9 px-3.5 shrink-0 inline-flex items-center gap-1.5 rounded-md bg-gradient-to-r from-[#F6B868] to-[#E88A72] hover:brightness-110 text-[#0B0F19] text-xs font-bold transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-white"
             >
-              <LogIn className="w-3.5 h-3.5" />
+              <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{signingIn ? 'Signing in...' : 'Sign In'}</span>
-            </button>
+            </motion.button>
           </div>
         )}
       </div>
 
       {/* Rankings Table */}
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-xs text-slate-400 px-1">
+        <div className="flex items-center justify-between text-xs text-slate-300 px-1">
           <span>
             Top Pilots · {mode === 'sortie' ? '8-Sector Bombing Sortie' : 'Endless Escalation'}
           </span>
-          <span className="font-mono tabular-nums">{entries.length} Ranked</span>
+          <span className="font-mono tabular-nums text-slate-400">{entries.length} Ranked</span>
         </div>
 
         {error ? (
-          <div className="rounded-lg border border-red-900/60 bg-red-950/30 p-3 text-xs text-red-300">
+          <div className="rounded-lg border border-red-900/60 bg-red-950/35 p-3 text-xs text-red-300">
             {error}
           </div>
         ) : loading && entries.length === 0 ? (
@@ -165,9 +174,9 @@ export function LeaderboardPanel({
             Loading global flight records...
           </div>
         ) : entries.length === 0 ? (
-          <div className="py-8 px-4 text-center rounded-lg border border-slate-800/80 bg-[#10161C]/60 flex flex-col items-center gap-2">
-            <Trophy className="w-5 h-5 text-amber-400/80" />
-            <p className="text-xs text-slate-300 font-medium">
+          <div className="py-8 px-4 text-center rounded-lg border border-white/10 bg-[#090D16]/65 flex flex-col items-center gap-2">
+            <Trophy className="w-5 h-5 text-[#F6B868]" aria-hidden="true" />
+            <p className="text-xs text-slate-200 font-medium">
               No sorties logged in this division yet.
             </p>
             <p className="text-[11px] text-slate-400">
@@ -175,9 +184,9 @@ export function LeaderboardPanel({
             </p>
           </div>
         ) : (
-          <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-800 bg-[#10161C]/80">
+          <div className="max-h-72 overflow-y-auto rounded-lg border border-white/10 bg-[#090D16]/80">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-[#131A22] border-b border-slate-800 text-[11px] text-slate-400">
+              <thead className="sticky top-0 bg-[#101624] border-b border-white/10 text-[11px] text-slate-400">
                 <tr>
                   <th className="py-2 pl-3 pr-2 font-medium w-10">#</th>
                   <th className="py-2 px-2 font-medium">Pilot</th>
@@ -186,7 +195,7 @@ export function LeaderboardPanel({
                   <th className="py-2 pl-2 pr-3 font-medium text-right">Score</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-white/[0.06]">
                 {entries.map((entry, idx) => {
                   const isMe = currentUid !== null && entry.uid === currentUid;
                   return (
@@ -194,8 +203,8 @@ export function LeaderboardPanel({
                       key={entry.uid}
                       className={
                         isMe
-                          ? 'bg-amber-500/12 text-white'
-                          : 'text-slate-200 hover:bg-slate-800/40'
+                          ? 'bg-amber-500/14 text-white'
+                          : 'text-slate-200 hover:bg-white/[0.04] transition-colors'
                       }
                     >
                       <td className="py-2 pl-3 pr-2 font-mono tabular-nums font-bold text-slate-400">
@@ -227,7 +236,7 @@ export function LeaderboardPanel({
                       <td className="py-2 px-2 font-mono tabular-nums text-right text-slate-400">
                         {entry.bunkersDestroyed}
                       </td>
-                      <td className="py-2 pl-2 pr-3 font-mono tabular-nums text-right font-bold text-amber-300">
+                      <td className="py-2 pl-2 pr-3 font-mono tabular-nums text-right font-bold text-[#F6B868]">
                         {entry.score.toLocaleString()}
                       </td>
                     </tr>
