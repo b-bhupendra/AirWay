@@ -56,6 +56,38 @@ export interface Bunker3DModel {
   hitFlashMesh: THREE.Mesh;
 }
 
+export interface FuelDepot3DModel {
+  root: THREE.Group;
+  coreGlow: THREE.Mesh;
+  beaconRing: THREE.Mesh;
+  hitFlashMesh: THREE.Mesh;
+}
+
+export interface SupplyPod3DModel {
+  root: THREE.Group;
+  crate: THREE.Group;
+  parachute: THREE.Group;
+  beaconRing: THREE.Mesh;
+}
+
+export interface Boss3DModel {
+  root: THREE.Group;
+  turretLeft: THREE.Group;
+  turretRight: THREE.Group;
+  reactorCore: THREE.Mesh;
+  radarDish: THREE.Group;
+  shieldRing: THREE.Mesh;
+  hitFlashMesh: THREE.Mesh;
+  hpBarFill: THREE.Mesh;
+}
+
+export interface WingmanDrone3DModel {
+  root: THREE.Group;
+  thruster: THREE.Mesh;
+  leftStrobe: THREE.Mesh;
+  rightStrobe: THREE.Mesh;
+}
+
 /**
  * Sculpted 3D Mk-82 500-lb General-Purpose Bomb geometry (facing -Z along flight path)
  */
@@ -1835,8 +1867,26 @@ export class Shared3DAssets {
    * Sculpted Cast-Steel Main Battle Tank with sloped beveled hull, visible road wheels,
    * ERA cheek bricks, smoke dischargers, commander MG, thermal optic, and 125mm muzzle brake.
    */
-  public buildTankModel(castShadow: boolean): Tank3DModel {
+  public buildTankModel(castShadow: boolean, elite = false): Tank3DModel {
     const root = new THREE.Group();
+    if (elite) {
+      root.scale.setScalar(1.24);
+      const eliteHalo = new THREE.Mesh(
+        this.trackGeo(new THREE.RingGeometry(2.7, 3.25, 24)),
+        this.trackMat(
+          new THREE.MeshBasicMaterial({
+            color: 0xf59e0b,
+            transparent: true,
+            opacity: 0.78,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        )
+      );
+      eliteHalo.rotation.x = -Math.PI / 2;
+      eliteHalo.position.set(0, 0.14, 0);
+      root.add(eliteHalo);
+    }
 
     // 1. Sloped Armored Composite Hull (ExtrudeGeometry side silhouette with angled front glacis)
     const hullShape = new THREE.Shape();
@@ -2352,6 +2402,414 @@ export class Shared3DAssets {
     group.add(emberCore);
 
     return group;
+  }
+
+  /**
+   * Volatile Pressurized Fuel Depot — shoots/bombs trigger staggered chain-reaction explosions.
+   */
+  public buildFuelDepotModel(castShadow: boolean): FuelDepot3DModel {
+    const root = new THREE.Group();
+
+    // Concrete containment pad
+    const pad = new THREE.Mesh(
+      this.trackGeo(new THREE.BoxGeometry(4.4, 0.36, 3.4)),
+      this.matBunkerConcrete
+    );
+    pad.position.set(0, 0.18, 0);
+    pad.receiveShadow = true;
+    root.add(pad);
+
+    const tankBodyMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc2410c,
+        roughness: 0.38,
+        metalness: 0.42,
+      })
+    );
+    const hazardMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xfbbf24,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.55,
+        roughness: 0.45,
+        metalness: 0.2,
+      })
+    );
+
+    const cylGeo = this.trackGeo(new THREE.CylinderGeometry(0.72, 0.72, 3.1, 12));
+    cylGeo.rotateZ(Math.PI / 2);
+    const bandGeo = this.trackGeo(new THREE.CylinderGeometry(0.75, 0.75, 0.38, 12));
+    bandGeo.rotateZ(Math.PI / 2);
+
+    ([-0.82, 0.82] as const).forEach((zOff) => {
+      const tank = new THREE.Mesh(cylGeo, tankBodyMat);
+      tank.position.set(0, 1.05, zOff);
+      tank.castShadow = castShadow;
+      root.add(tank);
+
+      ([-0.9, 0.9] as const).forEach((xOff) => {
+        const band = new THREE.Mesh(bandGeo, hazardMat);
+        band.position.set(xOff, 1.05, zOff);
+        root.add(band);
+      });
+    });
+
+    const coreMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xffedd5,
+        transparent: true,
+        opacity: 0.92,
+      })
+    );
+    const coreGlow = new THREE.Mesh(this.trackGeo(new THREE.OctahedronGeometry(0.54, 0)), coreMat);
+    coreGlow.position.set(0, 1.85, 0);
+    root.add(coreGlow);
+
+    const beaconRing = new THREE.Mesh(
+      this.trackGeo(new THREE.RingGeometry(2.55, 2.95, 24)),
+      this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xf97316,
+          transparent: true,
+          opacity: 0.72,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      )
+    );
+    beaconRing.rotation.x = -Math.PI / 2;
+    beaconRing.position.set(0, 0.14, 0);
+    root.add(beaconRing);
+
+    const hitFlashMesh = new THREE.Mesh(
+      this.trackGeo(new THREE.BoxGeometry(4.2, 2.1, 3.2)),
+      this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xfef08a,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      )
+    );
+    hitFlashMesh.position.set(0, 1.05, 0);
+    root.add(hitFlashMesh);
+
+    return { root, coreGlow, beaconRing, hitFlashMesh };
+  }
+
+  /**
+   * Parachuting Tactical Supply Pod — grants 8-second weapon mutations mid-sortie.
+   */
+  public buildSupplyPodModel(): SupplyPod3DModel {
+    const root = new THREE.Group();
+    const crate = new THREE.Group();
+    root.add(crate);
+
+    const bodyMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        roughness: 0.32,
+        metalness: 0.65,
+      })
+    );
+    const trimMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+      })
+    );
+
+    const hexBody = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.95, 0.95, 1.35, 6)), bodyMat);
+    crate.add(hexBody);
+
+    const trimTop = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(1.02, 1.02, 0.22, 6)), trimMat);
+    trimTop.position.y = 0.56;
+    crate.add(trimTop);
+
+    const trimBot = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(1.02, 1.02, 0.22, 6)), trimMat);
+    trimBot.position.y = -0.56;
+    crate.add(trimBot);
+
+    const beaconRing = new THREE.Mesh(
+      this.trackGeo(new THREE.RingGeometry(1.45, 1.85, 24)),
+      this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0x10b981,
+          transparent: true,
+          opacity: 0.85,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        })
+      )
+    );
+    beaconRing.rotation.x = -Math.PI / 2;
+    root.add(beaconRing);
+
+    // Translucent parachute canopy above crate
+    const parachute = new THREE.Group();
+    parachute.position.set(0, 2.4, 0);
+    root.add(parachute);
+
+    const canopyGeo = this.trackGeo(
+      new THREE.SphereGeometry(1.8, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.48)
+    );
+    const canopyMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xfef3c7,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.25,
+        transparent: true,
+        opacity: 0.82,
+        side: THREE.DoubleSide,
+      })
+    );
+    const canopy = new THREE.Mesh(canopyGeo, canopyMat);
+    parachute.add(canopy);
+
+    const shroudMat = this.trackMat(new THREE.LineBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.55 }));
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const lineGeo = this.trackGeo(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(Math.cos(a) * 1.55, 0.15, Math.sin(a) * 1.55),
+          new THREE.Vector3(0, -1.8, 0),
+        ])
+      );
+      parachute.add(new THREE.Line(lineGeo, shroudMat));
+    }
+
+    return { root, crate, parachute, beaconRing };
+  }
+
+  /**
+   * Sector 8 / Endless Periodic Command Fortress Dreadnought Boss
+   * Massive twin-turret armored stronghold with central plasma reactor core & rotating flak array.
+   */
+  public buildCommandFortressBossModel(castShadow: boolean): Boss3DModel {
+    const root = new THREE.Group();
+
+    const armorMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x292d36,
+        roughness: 0.48,
+        metalness: 0.58,
+      })
+    );
+    const trimMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xb91c1c,
+        emissive: 0x7f1d1d,
+        emissiveIntensity: 0.45,
+        roughness: 0.42,
+        metalness: 0.4,
+      })
+    );
+
+    // Massive terraced hexagonal armored hull
+    const baseHull = new THREE.Mesh(
+      this.trackGeo(new THREE.CylinderGeometry(7.2, 8.6, 2.4, 8)),
+      armorMat
+    );
+    baseHull.position.y = 1.2;
+    baseHull.castShadow = castShadow;
+    baseHull.receiveShadow = true;
+    root.add(baseHull);
+
+    const upperDeck = new THREE.Mesh(
+      this.trackGeo(new THREE.BoxGeometry(11.4, 1.7, 6.2)),
+      armorMat
+    );
+    upperDeck.position.y = 2.9;
+    upperDeck.castShadow = castShadow;
+    root.add(upperDeck);
+
+    // Crimson dreadnought armor stripes
+    const frontGlacis = new THREE.Mesh(
+      this.trackGeo(new THREE.BoxGeometry(9.6, 0.55, 1.4)),
+      trimMat
+    );
+    frontGlacis.position.set(0, 2.4, 3.2);
+    root.add(frontGlacis);
+
+    // Glowing Central Reactor Core
+    const reactorCore = new THREE.Mesh(
+      this.trackGeo(new THREE.OctahedronGeometry(1.75, 1)),
+      this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xf97316,
+        })
+      )
+    );
+    reactorCore.position.set(0, 4.3, 0.2);
+    root.add(reactorCore);
+
+    // Twin Flanking Heavy AA Flak Turrets
+    const buildFlakTurret = (xPos: number) => {
+      const tGroup = new THREE.Group();
+      tGroup.position.set(xPos, 3.9, 0.4);
+
+      const cupola = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(1.45, 1.75, 1.25, 8)), armorMat);
+      cupola.castShadow = castShadow;
+      tGroup.add(cupola);
+
+      const barrelGeo = this.trackGeo(new THREE.CylinderGeometry(0.18, 0.24, 4.2, 8));
+      barrelGeo.rotateX(Math.PI / 2);
+      ([-0.42, 0.42] as const).forEach((bx) => {
+        const barrel = new THREE.Mesh(barrelGeo, trimMat);
+        barrel.position.set(bx, 0.25, 1.9);
+        tGroup.add(barrel);
+      });
+
+      root.add(tGroup);
+      return tGroup;
+    };
+
+    const turretLeft = buildFlakTurret(-4.3);
+    const turretRight = buildFlakTurret(4.3);
+
+    // Dorsal Command Radar Mast
+    const radarDish = new THREE.Group();
+    radarDish.position.set(0, 5.8, -1.6);
+    const mast = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.24, 0.34, 1.8, 8)), armorMat);
+    mast.position.y = -0.6;
+    radarDish.add(mast);
+    const arrayBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(3.8, 0.48, 0.32)), trimMat);
+    arrayBar.position.y = 0.35;
+    radarDish.add(arrayBar);
+    root.add(radarDish);
+
+    // Ground Tactical Danger Ring
+    const shieldRing = new THREE.Mesh(
+      this.trackGeo(new THREE.RingGeometry(8.9, 9.8, 36)),
+      this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xef4444,
+          transparent: true,
+          opacity: 0.72,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      )
+    );
+    shieldRing.rotation.x = -Math.PI / 2;
+    shieldRing.position.y = 0.2;
+    root.add(shieldRing);
+
+    const hitFlashMesh = new THREE.Mesh(
+      this.trackGeo(new THREE.CylinderGeometry(8.2, 8.8, 4.6, 8)),
+      this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xfef08a,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      )
+    );
+    hitFlashMesh.position.y = 2.4;
+    root.add(hitFlashMesh);
+
+    // Overhead 3D Boss Integrity Bar
+    const hpBarGroup = new THREE.Group();
+    hpBarGroup.position.set(0, 7.6, 0);
+    root.add(hpBarGroup);
+
+    const barBg = new THREE.Mesh(
+      this.trackGeo(new THREE.PlaneGeometry(9.6, 0.65)),
+      this.trackMat(new THREE.MeshBasicMaterial({ color: 0x0f1419, side: THREE.DoubleSide }))
+    );
+    barBg.rotation.x = -Math.PI / 3;
+    hpBarGroup.add(barBg);
+
+    const hpBarFill = new THREE.Mesh(
+      this.trackGeo(new THREE.PlaneGeometry(9.2, 0.42)),
+      this.trackMat(new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide }))
+    );
+    hpBarFill.rotation.x = -Math.PI / 3;
+    hpBarFill.position.set(0, 0.06, 0.06);
+    hpBarGroup.add(hpBarFill);
+
+    return {
+      root,
+      turretLeft,
+      turretRight,
+      reactorCore,
+      radarDish,
+      shieldRing,
+      hitFlashMesh,
+      hpBarFill,
+    };
+  }
+
+  /**
+   * Autonomous Allied Stealth Wingman Drone (8-second Supply Drop mutation)
+   */
+  public buildWingmanDroneModel(): WingmanDrone3DModel {
+    const root = new THREE.Group();
+
+    const wingShape = new THREE.Shape();
+    wingShape.moveTo(0, 1.55);
+    wingShape.lineTo(1.85, -0.85);
+    wingShape.lineTo(0.45, -1.05);
+    wingShape.lineTo(0, -0.65);
+    wingShape.lineTo(-0.45, -1.05);
+    wingShape.lineTo(-1.85, -0.85);
+    wingShape.closePath();
+
+    const wingGeo = this.trackGeo(
+      new THREE.ExtrudeGeometry(wingShape, {
+        depth: 0.24,
+        bevelEnabled: true,
+        bevelThickness: 0.05,
+        bevelSize: 0.05,
+        bevelSegments: 1,
+      })
+    );
+    wingGeo.rotateX(-Math.PI / 2);
+    const body = new THREE.Mesh(
+      wingGeo,
+      this.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0x1e293b,
+          roughness: 0.28,
+          metalness: 0.72,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.22,
+        })
+      )
+    );
+    root.add(body);
+
+    const thruster = new THREE.Mesh(
+      this.trackGeo(new THREE.ConeGeometry(0.24, 1.1, 8)),
+      this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      )
+    );
+    thruster.rotation.x = Math.PI / 2;
+    thruster.position.set(0, 0.12, 1.35);
+    root.add(thruster);
+
+    const strobeMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+    const strobeGeo = this.trackGeo(new THREE.SphereGeometry(0.14, 6, 6));
+    const leftStrobe = new THREE.Mesh(strobeGeo, strobeMat);
+    leftStrobe.position.set(-1.72, 0.15, 0.78);
+    root.add(leftStrobe);
+
+    const rightStrobe = new THREE.Mesh(strobeGeo, strobeMat);
+    rightStrobe.position.set(1.72, 0.15, 0.78);
+    root.add(rightStrobe);
+
+    return { root, thruster, leftStrobe, rightStrobe };
   }
 
   public dispose(): void {

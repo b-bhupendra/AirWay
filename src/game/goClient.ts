@@ -9,13 +9,20 @@ export interface GoEvaluationResult {
   finalScore: number;
   grade: PilotGrade;
   rankTitle: PilotRankTitle;
+  rankLevel?: number;
   verified: boolean;
+  tokenVerified?: boolean;
 }
 
 export interface GoSubmitResult {
   evaluation: GoEvaluationResult;
   standing: GlobalStanding;
   profile: PilotProfileData;
+}
+
+export interface VerifiedSortieSession {
+  sortieSeed: number;
+  sortieToken: string;
 }
 
 // Circuit-breaker cache prevents repeated timeout stalls when running Next.js standalone without Go.
@@ -51,7 +58,9 @@ export async function isGoEngineAvailable(): Promise<boolean> {
       const res = await fetchWithTimeout('/api/go/health', { method: 'GET' }, 450);
       if (res.ok) {
         const data = (await res.json()) as { service?: string };
-        goReachable = data?.service === 'airway-go-backend';
+        goReachable =
+          data?.service === 'airway-go-backend' ||
+          data?.service === 'airway-embedded-backend';
       } else {
         goReachable = false;
       }
@@ -67,6 +76,34 @@ export async function isGoEngineAvailable(): Promise<boolean> {
   return probePromise;
 }
 
+export async function startVerifiedSortieSession(
+  mode: GameMode
+): Promise<VerifiedSortieSession | null> {
+  if (!(await isGoEngineAvailable())) return null;
+  try {
+    const res = await fetchWithTimeout(
+      '/api/go/sortie/start',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      },
+      600
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { sortieSeed?: number; sortieToken?: string };
+    if (typeof data.sortieSeed === 'number' && typeof data.sortieToken === 'string') {
+      return {
+        sortieSeed: data.sortieSeed,
+        sortieToken: data.sortieToken,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function buildEvaluationPayload(callsign: string, mode: GameMode, breakdown: ScoreBreakdown) {
   return {
     callsign,
@@ -75,17 +112,29 @@ function buildEvaluationPayload(callsign: string, mode: GameMode, breakdown: Sco
     enemiesKilled: Math.max(0, Math.round(breakdown.enemiesKilled)),
     tanksDestroyed: Math.max(0, Math.round(breakdown.tanksDestroyed)),
     bunkersDestroyed: Math.max(0, Math.round(breakdown.bunkersDestroyed)),
+    bossesDestroyed: Math.max(0, Math.round(breakdown.bossesDestroyed ?? 0)),
     bombsDropped: Math.max(0, Math.round(breakdown.bombsDropped)),
     bombDirectHits: Math.max(0, Math.round(breakdown.bombDirectHits)),
     enemyByFriendly: Math.max(0, Math.round(breakdown.enemyByFriendly)),
     grazeCount: Math.max(0, Math.round(breakdown.grazeCount)),
     bulletsCanceled: Math.max(0, Math.round(breakdown.bulletsCanceled)),
+    chainPops: Math.max(0, Math.round(breakdown.chainPops ?? 0)),
+    feverIgnitions: Math.max(0, Math.round(breakdown.feverIgnitions ?? 0)),
+    supplyDropsCollected: Math.max(0, Math.round(breakdown.supplyDropsCollected ?? 0)),
+    accuracyBonus: Math.max(0, Math.round(breakdown.accuracyBonus ?? 0)),
+    goldMedals: Math.max(0, Math.round(breakdown.goldMedals ?? 0)),
+    baseMultiplier: Number((breakdown.baseMultiplier ?? 1.0).toFixed(1)),
     maxCombo: Math.max(0, Math.round(breakdown.maxCombo)),
     friendlyFireCount: Math.max(0, Math.round(breakdown.friendlyFireCount)),
     bulletsFired: Math.max(0, Math.round(breakdown.bulletsFired)),
     elapsedSeconds: Math.max(0, Math.round(breakdown.elapsedSeconds)),
     survivingFriendlies: Math.max(0, Math.round(breakdown.survivingFriendlies)),
     sectorsCleared: Math.max(0, Math.round(breakdown.sectorsCleared)),
+    combatScore: Math.max(0, Math.round(breakdown.combatScore)),
+    finalScore: Math.max(0, Math.round(breakdown.finalScore)),
+    sortieSeed: Math.max(0, Math.round(breakdown.sortieSeed ?? 0)),
+    sortieToken: breakdown.sortieToken ?? null,
+    actionLog: Array.isArray(breakdown.actionLog) ? breakdown.actionLog.slice(0, 120) : [],
   };
 }
 

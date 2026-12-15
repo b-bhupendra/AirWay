@@ -44,6 +44,49 @@ service cloud.firestore {
       return val is int && val >= minVal && val <= maxVal;
     }
 
+    function isBoundedNumber(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isValidProgression(prog) {
+      return prog is map
+        && prog.keys().hasAll([
+          'directiveSetsCompleted',
+          'baseMultiplier',
+          'activeDirectives',
+          'unlockedCoatings',
+          'unlockedPlumes',
+          'unlockedTrails',
+          'equippedCosmetics',
+          'bestEndlessSector',
+          'bestEndlessDistance'
+        ])
+        && prog.keys().hasOnly([
+          'directiveSetsCompleted',
+          'baseMultiplier',
+          'activeDirectives',
+          'unlockedCoatings',
+          'unlockedPlumes',
+          'unlockedTrails',
+          'equippedCosmetics',
+          'bestEndlessSector',
+          'bestEndlessDistance'
+        ])
+        && isBoundedInt(prog.directiveSetsCompleted, 0, 20)
+        && isBoundedNumber(prog.baseMultiplier, 1.0, 3.0)
+        && prog.activeDirectives is list && prog.activeDirectives.size() == 3
+        && prog.unlockedCoatings is list && prog.unlockedCoatings.size() >= 1 && prog.unlockedCoatings.size() <= 8
+        && prog.unlockedPlumes is list && prog.unlockedPlumes.size() >= 1 && prog.unlockedPlumes.size() <= 8
+        && prog.unlockedTrails is list && prog.unlockedTrails.size() >= 1 && prog.unlockedTrails.size() <= 8
+        && prog.equippedCosmetics is map
+        && prog.equippedCosmetics.keys().hasOnly(['coating', 'plume', 'trail'])
+        && prog.equippedCosmetics.coating in ['have_glass', 'midnight_obsidian', 'desert_digital', 'prototype_chrome']
+        && prog.equippedCosmetics.plume in ['fuji_amber', 'violet_plasma', 'emerald_jade']
+        && prog.equippedCosmetics.trail in ['sunrise_pearl', 'sakura_gold', 'cobalt_vapor']
+        && isBoundedInt(prog.bestEndlessSector, 0, 1000)
+        && isBoundedInt(prog.bestEndlessDistance, 0, 10000000);
+    }
+
     function isValidPilotScore(data, expectedMode) {
       return data.keys().hasAll([
           'uid',
@@ -113,6 +156,8 @@ service cloud.firestore {
           'totalBombsDropped',
           'bestScore',
           'rankTitle',
+          'rankLevel',
+          'progression',
           'createdAt',
           'updatedAt'
         ])
@@ -123,7 +168,32 @@ service cloud.firestore {
         && isBoundedInt(data.totalBombsDropped, 0, 5000000)
         && isBoundedInt(data.bestScore, -50000, 5000000)
         && isValidRankTitle(data.rankTitle)
+        && (!('rankLevel' in data) || isBoundedInt(data.rankLevel, 1, 6))
+        && (!('progression' in data) || isValidProgression(data.progression))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScoreHistogram(data, expectedMode) {
+      return data.keys().hasAll([
+          'mode',
+          'bucketSize',
+          'totalEntries',
+          'buckets',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'mode',
+          'bucketSize',
+          'totalEntries',
+          'buckets',
+          'updatedAt'
+        ])
+        && data.mode == expectedMode
+        && data.bucketSize == 1000
+        && isBoundedInt(data.totalEntries, 1, 10000000)
+        && data.buckets is map
+        && data.buckets.size() <= 500
         && data.updatedAt is timestamp;
     }
 
@@ -212,7 +282,7 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // Private Pilot Career Profiles (Strictly Owner-Only)
+    // Private Pilot Career Profiles & Cosmetics (Strictly Owner-Only)
     // ===============================================================
     match /pilotProfiles/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -239,10 +309,27 @@ service cloud.firestore {
           'totalBombsDropped',
           'bestScore',
           'rankTitle',
+          'rankLevel',
+          'progression',
           'updatedAt'
         ]);
 
       allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // ===============================================================
+    // 1-Read Global Score Histograms (Public Get, Auth Validated Write)
+    // ===============================================================
+    match /scoreHistograms/{mode} {
+      allow get: if mode in ['sortie', 'endless'];
+      allow list: if false;
+
+      allow create, update: if isAuthenticated()
+        && mode in ['sortie', 'endless']
+        && isValidScoreHistogram(request.resource.data, mode)
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
     }
   }
 }

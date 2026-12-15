@@ -10,23 +10,34 @@ export interface DesertTerrainTextures {
   roughnessMap: THREE.CanvasTexture;
 }
 
+let _terrainSeedPhase = 0;
+
+export function setTerrainSeed(sortieSeed: number): void {
+  _terrainSeedPhase = ((sortieSeed >>> 0) % 4096) * 0.25;
+}
+
+export function getTerrainSeedPhase(): number {
+  return _terrainSeedPhase;
+}
+
 /**
  * Deterministic sculpted desert canyon terrain height function.
  * - Valley floor (|x| <= 31): gentle rolling golden sand dunes (0 to ~1.45 units).
  * - Outer flanks (|x| > 31): organically stepped sandstone canyon walls rising to +22.5 units.
  */
 export function groundHeightAt(x: number, z: number): number {
-  const dune1 = Math.sin(x * 0.095 + z * 0.042) * 0.54;
-  const dune2 = Math.cos(x * 0.045 - z * 0.085) * 0.38;
-  const micro = Math.sin(x * 0.23 + z * 0.19) * 0.16;
+  const zp = z + _terrainSeedPhase;
+  const dune1 = Math.sin(x * 0.095 + zp * 0.042) * 0.54;
+  const dune2 = Math.cos(x * 0.045 - zp * 0.085) * 0.38;
+  const micro = Math.sin(x * 0.23 + zp * 0.19) * 0.16;
   const floorHeight = 0.65 + dune1 + dune2 + micro;
 
   const absX = Math.abs(x);
   const canyonEdge =
     PLAYABLE_HALF_WIDTH +
     2.5 +
-    Math.sin(z * 0.028) * 3.2 +
-    Math.cos(z * 0.065 + (x > 0 ? 1.7 : 0)) * 1.9;
+    Math.sin(zp * 0.028) * 3.2 +
+    Math.cos(zp * 0.065 + (x > 0 ? 1.7 : 0)) * 1.9;
 
   if (absX <= canyonEdge) {
     return Math.max(0, floorHeight);
@@ -37,7 +48,7 @@ export function groundHeightAt(x: number, z: number): number {
   const smoothRise = wallFactor * wallFactor * (3 - 2 * wallFactor);
   const terrace = Math.floor(smoothRise * 4.5) * 0.24 + smoothRise * 0.76;
   const ridgeNoise =
-    Math.sin(z * 0.07 + x * 0.11) * 2.2 + Math.cos(z * 0.15 - x * 0.08) * 1.15;
+    Math.sin(zp * 0.07 + x * 0.11) * 2.2 + Math.cos(zp * 0.15 - x * 0.08) * 1.15;
 
   return Math.max(0, floorHeight + terrace * 22.0 + ridgeNoise * wallFactor);
 }

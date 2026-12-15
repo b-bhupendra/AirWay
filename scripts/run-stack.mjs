@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -10,9 +10,15 @@ const goBinary = resolve(
   'bin',
   process.platform === 'win32' ? 'airway-server.exe' : 'airway-server'
 );
+const goPort = process.env.GO_PORT || '8081';
 
 const children = [];
 let shuttingDown = false;
+
+function hasGoToolchain() {
+  const probe = spawnSync('go', ['version'], { stdio: 'ignore' });
+  return !probe.error && probe.status === 0;
+}
 
 function prefixStream(stream, tag, target) {
   let buffer = '';
@@ -43,10 +49,10 @@ function shutdown(exitCode = 0) {
   setTimeout(() => process.exit(exitCode), 250).unref();
 }
 
-function launch(tag, command, args) {
+function launch(tag, command, args, { env = process.env, optional = false } = {}) {
   const child = spawn(command, args, {
     cwd: rootDir,
-    env: process.env,
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -54,15 +60,26 @@ function launch(tag, command, args) {
   prefixStream(child.stderr, tag, process.stderr);
 
   child.on('error', (err) => {
+    if (optional) {
+      process.stdout.write(
+        `[${tag}] unavailable (${err.message}); continuing with embedded Next.js backend\n`
+      );
+      return;
+    }
     process.stderr.write(`[${tag}] failed to start: ${err.message}\n`);
     shutdown(1);
   });
 
   child.on('exit', (code) => {
-    if (!shuttingDown) {
-      process.stderr.write(`[${tag}] exited with code ${code ?? 0}\n`);
-      shutdown(code ?? 0);
+    if (shuttingDown) return;
+    if (optional) {
+      process.stdout.write(
+        `[${tag}] exited with code ${code ?? 0}; Next.js embedded backend remains active\n`
+      );
+      return;
     }
+    process.stderr.write(`[${tag}] exited with code ${code ?? 0}\n`);
+    shutdown(code ?? 0);
   });
 
   children.push(child);
@@ -72,10 +89,32 @@ function launch(tag, command, args) {
 process.on('SIGINT', () => shutdown(0));
 process.on('SIGTERM', () => shutdown(0));
 
+const goEnv = {
+  ...process.env,
+  GO_PORT: goPort,
+};
+
+let goStarted = false;
 if (mode === 'start' && existsSync(goBinary)) {
-  launch('go', goBinary, []);
+  launch('go', goBinary, [], { env: goEnv, optional: true });
+  goStarted = true;
+} else if (hasGoToolchain()) {
+  launch('go', 'go', ['-C', 'backend', 'run', '.'], { env: goEnv, optional: true });
+  goStarted = true;
 } else {
-  launch('go', 'go', ['-C', 'backend', 'run', '.']);
+  process.stdout.write(
+    '[go] Go toolchain not found in this runtime; Next.js embedded backend will serve /api/go/*\n'
+  );
 }
 
-launch('next', process.execPath, [nextBin, mode, '-H', '0.0.0.0', '-p', '3000']);
+const nextEnv = {
+  ...process.env,
+  ...(goStarted && !process.env.GO_BACKEND_URL
+    ? { GO_BACKEND_URL: `http://127.0.0.1:${goPort}` }
+    : {}),
+};
+
+launch('next', process.execPath, [nextBin, mode, '-H', '0.0.0.0', '-p', '3000'], {
+  env: nextEnv,
+  optional: false,
+});

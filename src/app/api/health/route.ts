@@ -1,15 +1,33 @@
 import { NextResponse } from 'next/server';
+import { getBackendEngine } from '../../../server/backendEngine';
+
+function resolveExternalGoOrigin(): string | null {
+  const raw = process.env.GO_BACKEND_URL?.trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    if ((host === '127.0.0.1' || host === 'localhost' || host === '0.0.0.0') && (port === '3000' || port === '8080')) {
+      return null;
+    }
+    if (host === '169.254.169.254') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
 
 export async function GET() {
-  const rawBackendUrl = process.env.GO_BACKEND_URL || 'http://127.0.0.1:8081';
-  let goStatus: { reachable: boolean; data?: unknown } = { reachable: false };
+  const externalOrigin = resolveExternalGoOrigin();
+  let externalGo: { reachable: boolean; data?: unknown } = { reachable: false };
 
-  try {
-    const parsed = new URL(rawBackendUrl);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+  if (externalOrigin) {
+    try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1000);
-      const res = await fetch(`${parsed.origin}/api/health`, {
+      const timeout = setTimeout(() => controller.abort(), 800);
+      const res = await fetch(`${externalOrigin}/api/health`, {
         signal: controller.signal,
         cache: 'no-store',
       });
@@ -17,18 +35,24 @@ export async function GET() {
       if (res.ok) {
         const data = (await res.json()) as { service?: string };
         if (data?.service === 'airway-go-backend') {
-          goStatus = { reachable: true, data };
+          externalGo = { reachable: true, data };
         }
       }
+    } catch {
+      // External Go service offline — embedded Next.js backend handles all API traffic
     }
-  } catch {
-    // Go backend is optional when running Next.js standalone
   }
 
+  const engine = getBackendEngine();
   return NextResponse.json({
     status: 'ok',
     framework: 'nextjs',
-    goBackend: goStatus,
+    backend: {
+      reachable: true,
+      runtime: externalGo.reachable ? 'go' : 'nextjs-embedded',
+      uptimeSeconds: Number(((Date.now() - engine.startedAt) / 1000).toFixed(2)),
+    },
+    goBackend: externalGo,
     timestamp: new Date().toISOString(),
   });
 }

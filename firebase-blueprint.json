@@ -85,7 +85,7 @@
     },
     "PilotProfile": {
       "title": "PilotProfile",
-      "description": "Owner-private pilot career record tracking callsign, cumulative bombing stats, and rank title.",
+      "description": "Owner-private pilot career record tracking callsign, cumulative bombing stats, rank title, tactical directives, and unlocked hangar cosmetics.",
       "type": "object",
       "properties": {
         "uid": {
@@ -116,6 +116,14 @@
           "type": "string",
           "description": "Earned military pilot rank title"
         },
+        "rankLevel": {
+          "type": "integer",
+          "description": "Numeric pilot rank tier (1-6)"
+        },
+        "progression": {
+          "type": "object",
+          "description": "Meta-progression state including 3-slot directives, permanent base score multiplier, endless records, and unlocked/equipped 3D cosmetics"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -138,6 +146,36 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ScoreHistogram": {
+      "title": "ScoreHistogram",
+      "description": "Single-document 1,000-point bucketed score distribution per game mode enabling O(1) 1-read global rank and percentile calculation.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["sortie", "endless"],
+          "description": "Game mode represented by this score histogram"
+        },
+        "bucketSize": {
+          "type": "integer",
+          "description": "Point width of each score bucket (1000)"
+        },
+        "totalEntries": {
+          "type": "integer",
+          "description": "Total number of pilot PB scores recorded in this mode"
+        },
+        "buckets": {
+          "type": "object",
+          "description": "Map of bucket lower-bound strings to pilot counts"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the histogram was last updated"
+        }
+      },
+      "required": ["mode", "bucketSize", "totalEntries", "buckets", "updatedAt"]
     }
   },
   "auth": {
@@ -160,7 +198,13 @@
       "schema": {
         "$ref": "#/entities/PilotProfile"
       },
-      "description": "Private career profile per authenticated pilot keyed by Firebase Auth UID. Strictly owner-only."
+      "description": "Private career profile and synced cosmetics/directives per authenticated pilot keyed by Firebase Auth UID. Strictly owner-only."
+    },
+    "/scoreHistograms/{mode}": {
+      "schema": {
+        "$ref": "#/entities/ScoreHistogram"
+      },
+      "description": "1,000-point bucketed global score histograms for sortie and endless modes enabling single-read global rank and percentile calculations."
     }
   }
 }

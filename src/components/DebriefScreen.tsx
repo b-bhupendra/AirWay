@@ -1,9 +1,27 @@
 'use client';
 
-import { ArrowLeft, Award, LogIn, RotateCcw, Trophy } from 'lucide-react';
+import {
+  ArrowLeft,
+  Award,
+  CheckCircle2,
+  Lightbulb,
+  LogIn,
+  Medal,
+  Palette,
+  RotateCcw,
+  Sparkles,
+  Trophy,
+} from 'lucide-react';
 import { motion } from 'motion/react';
+import { useEffect, useRef, useState } from 'react';
 import { GlobalStanding, PilotProfileData } from '../game/ranking';
-import { GameMode, PilotGrade, SCORING, ScoreBreakdown } from '../game/types';
+import {
+  ActiveDirective,
+  GameMode,
+  PilotGrade,
+  ScoreBreakdown,
+  SectorMedal,
+} from '../game/types';
 
 interface DebriefScreenProps {
   breakdown: ScoreBreakdown;
@@ -11,28 +29,38 @@ interface DebriefScreenProps {
   currentUid: string | null;
   callsign: string;
   profile: PilotProfileData | null;
+  activeDirectives: ActiveDirective[];
+  baseMultiplier: number;
   standing: GlobalStanding | null;
   submittingRank: boolean;
   rankError: string | null;
   signingIn: boolean;
+  onScoreTick?: (step: number) => void;
+  onGradeSlam?: () => void;
   onSignInAndSubmit: () => void;
   onPlayAgain: () => void;
-  onReturnToMenu: () => void;
+  onReturnToMenu: (openLoadout?: boolean) => void;
 }
 
 function gradeAccent(grade: PilotGrade): string {
   switch (grade) {
     case 'S+':
-      return 'text-amber-300 border-amber-400/60 bg-amber-500/15';
+      return 'text-amber-300 border-amber-400/70 bg-amber-500/15';
     case 'S':
-      return 'text-emerald-300 border-emerald-400/60 bg-emerald-500/15';
+      return 'text-emerald-300 border-emerald-400/70 bg-emerald-500/15';
     case 'A':
-      return 'text-sky-300 border-sky-400/60 bg-sky-500/15';
+      return 'text-sky-300 border-sky-400/70 bg-sky-500/15';
     case 'B':
       return 'text-slate-200 border-slate-500/60 bg-slate-700/30';
     default:
       return 'text-slate-400 border-slate-700 bg-slate-800/50';
   }
+}
+
+function medalTone(medal: SectorMedal): string {
+  if (medal === 'GOLD') return 'text-amber-300 border-amber-400/50 bg-amber-500/15';
+  if (medal === 'SILVER') return 'text-slate-200 border-slate-400/50 bg-slate-500/15';
+  return 'text-orange-300 border-orange-400/40 bg-orange-500/15';
 }
 
 export function DebriefScreen({
@@ -41,76 +69,93 @@ export function DebriefScreen({
   currentUid,
   callsign,
   profile,
+  activeDirectives,
+  baseMultiplier,
   standing,
   submittingRank,
   rankError,
   signingIn,
+  onScoreTick,
+  onGradeSlam,
   onSignInAndSubmit,
   onPlayAgain,
   onReturnToMenu,
 }: DebriefScreenProps) {
+  const [displayScore, setDisplayScore] = useState(0);
+  const [rollupDone, setRollupDone] = useState(false);
+  const skippedRef = useRef(false);
+
+  // 0.8s skippable animated score roll-up with ascending pentatonic ticks
+  useEffect(() => {
+    skippedRef.current = false;
+    setRollupDone(false);
+    const target = Math.max(0, breakdown.finalScore);
+    if (target === 0) {
+      setDisplayScore(0);
+      setRollupDone(true);
+      onGradeSlam?.();
+      return;
+    }
+
+    const durationMs = 800;
+    const start = performance.now();
+    let lastStep = -1;
+    let rafId = 0;
+
+    const frame = (now: number) => {
+      if (skippedRef.current) return;
+      const t = Math.min(1, (now - start) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setDisplayScore(Math.round(target * eased));
+
+      const step = Math.floor(t * 7);
+      if (step > lastStep && step < 7) {
+        lastStep = step;
+        onScoreTick?.(step);
+      }
+
+      if (t >= 1) {
+        setDisplayScore(target);
+        setRollupDone(true);
+        onGradeSlam?.();
+      } else {
+        rafId = requestAnimationFrame(frame);
+      }
+    };
+
+    rafId = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(rafId);
+  }, [breakdown.finalScore, onGradeSlam, onScoreTick]);
+
+  const skipRollup = () => {
+    if (rollupDone) return;
+    skippedRef.current = true;
+    setDisplayScore(Math.max(0, breakdown.finalScore));
+    setRollupDone(true);
+    onGradeSlam?.();
+  };
+
   const heading =
     breakdown.outcome === 'MISSION_COMPLETE'
       ? 'Sortie Complete'
       : breakdown.outcome === 'AIRCRAFT_DESTROYED'
         ? 'Warthog Shot Down'
-        : breakdown.outcome === 'SQUADS_LOST'
-          ? 'Allied Squads Overrun'
-          : 'Sortie Ended';
+        : 'Sortie Ended';
 
   const subtitle =
     breakdown.outcome === 'MISSION_COMPLETE'
-      ? `Cleared all ${breakdown.sectorsCleared} sectors and reached the desert extraction line.`
-      : breakdown.outcome === 'AIRCRAFT_DESTROYED'
-        ? `Enemy flak overwhelmed your A-10 in Sector ${breakdown.sectorsCleared}.`
-        : `Held the line through Sector ${breakdown.sectorsCleared} in ${
-            mode === 'endless' ? 'Endless Escalation' : '8-Sector Bombing Sortie'
-          }.`;
+      ? `Command Fortress defeated — cleared all ${breakdown.sectorsCleared} sectors.`
+      : mode === 'endless'
+        ? `Survived to Sector ${breakdown.sectorsCleared} · ${breakdown.distanceMeters.toLocaleString()}m flown.`
+        : `Reached Sector ${breakdown.sectorsCleared} of 8.`;
 
-  const timePenalty = Math.floor(breakdown.elapsedSeconds) * SCORING.TIME_PER_SECOND;
-  const rows = [
-    {
-      label: 'Fortified Bunkers Destroyed',
-      detail: `${breakdown.bunkersDestroyed} × +${SCORING.BUNKER_DESTROYED}`,
-      total: breakdown.bunkersDestroyed * SCORING.BUNKER_DESTROYED,
-    },
-    {
-      label: 'Direct Mk-82 Bomb Strikes',
-      detail: `${breakdown.bombDirectHits} / ${breakdown.bombsDropped} bombs × +${SCORING.BOMB_DIRECT_HIT}`,
-      total: breakdown.bombDirectHits * SCORING.BOMB_DIRECT_HIT,
-    },
-    {
-      label: 'Armored Tanks Destroyed',
-      detail: `${breakdown.tanksDestroyed} × +${SCORING.TANK_DESTROYED}`,
-      total: breakdown.tanksDestroyed * SCORING.TANK_DESTROYED,
-    },
-    {
-      label: 'Enemy Infantry Killed',
-      detail: `${breakdown.enemiesKilled} × +${SCORING.ENEMY_KILLED}`,
-      total: breakdown.enemiesKilled * SCORING.ENEMY_KILLED,
-    },
-    {
-      label: 'Bullets Grazed & EMP Cancels',
-      detail: `${breakdown.grazeCount} graze · ${breakdown.bulletsCanceled} cancel · Peak x${breakdown.maxCombo}`,
-      total:
-        breakdown.grazeCount * SCORING.GRAZE_BONUS +
-        breakdown.bulletsCanceled * SCORING.BULLET_CANCEL,
-    },
-    {
-      label: 'Allied Assists & Surviving Bonus',
-      detail: `${breakdown.enemyByFriendly} assists · ${breakdown.survivingFriendlies}/${breakdown.initialFriendlies} allies`,
-      total: breakdown.enemyByFriendly * SCORING.ENEMY_BY_FRIENDLY + breakdown.survivingBonus,
-    },
-    {
-      label: 'Friendly Fire Penalty',
-      detail: `${breakdown.friendlyFireCount} × ${SCORING.FRIENDLY_FIRE}`,
-      total: breakdown.friendlyFireCount * SCORING.FRIENDLY_FIRE,
-    },
-    {
-      label: 'Ordnance & Mission Time',
-      detail: `${breakdown.bulletsFired} rds · ${breakdown.elapsedSeconds.toFixed(1)}s`,
-      total: breakdown.bulletsFired * SCORING.BULLET_FIRED + timePenalty,
-    },
+  const statsGrid = [
+    { label: 'Peak Combo', value: `${breakdown.maxCombo} Hits`, tone: 'text-amber-300' },
+    { label: 'Accuracy', value: `${breakdown.accuracyPct}% (+${breakdown.accuracyBonus})`, tone: 'text-emerald-400' },
+    { label: 'Bunkers & Bosses', value: `${breakdown.bunkersDestroyed} · ${breakdown.bossesDestroyed}`, tone: 'text-amber-400' },
+    { label: 'Tanks & Chain Pops', value: `${breakdown.tanksDestroyed} · ${breakdown.chainPops}`, tone: 'text-orange-400' },
+    { label: 'Fever & Supply Drops', value: `${breakdown.feverIgnitions} · ${breakdown.supplyDropsCollected}`, tone: 'text-purple-300' },
+    { label: 'Surviving Allies', value: `${breakdown.survivingFriendlies} (+${breakdown.survivingBonus})`, tone: 'text-sky-300' },
   ];
 
   return (
@@ -119,25 +164,36 @@ export function DebriefScreen({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-30 bg-[#090D13]/84 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
+      onClick={skipRollup}
+      className="fixed inset-0 z-30 bg-[#090D13]/88 flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="debrief-title"
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 18 }}
+        initial={{ opacity: 0, scale: 0.96, y: 16 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.97, y: 10 }}
         transition={{ type: 'spring', stiffness: 380, damping: 28 }}
-        className="w-full max-w-2xl bg-[#111722]/94 backdrop-blur-xl border border-white/12 rounded-2xl p-6 sm:p-7 flex flex-col gap-5 shadow-[0_24px_80px_rgba(0,0,0,0.68)] my-auto"
+        onClick={(e) => {
+          if (!rollupDone) {
+            e.stopPropagation();
+            skipRollup();
+          }
+        }}
+        className="w-full max-w-2xl bg-[#101622] border border-white/12 rounded-2xl p-6 flex flex-col gap-4 shadow-[0_24px_80px_rgba(0,0,0,0.72)] my-auto"
       >
-        {/* Header with Mission Grade & Score */}
+        {/* Header: Grade Stamp Slam + Animated Roll-Up Score */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-4">
           <div className="flex items-center gap-4">
             <motion.div
-              initial={{ scale: 1.45, rotate: -8, opacity: 0 }}
-              animate={{ scale: 1, rotate: 0, opacity: 1 }}
-              transition={{ type: 'spring', stiffness: 420, damping: 20, delay: 0.12 }}
+              initial={{ scale: 2.0, rotate: -14, opacity: 0 }}
+              animate={
+                rollupDone
+                  ? { scale: 1, rotate: 0, opacity: 1 }
+                  : { scale: 1.35, rotate: -8, opacity: 0.35 }
+              }
+              transition={{ type: 'spring', stiffness: 460, damping: 18 }}
               className={`h-16 w-16 shrink-0 rounded-xl border flex flex-col items-center justify-center shadow-lg ${gradeAccent(
                 breakdown.grade
               )}`}
@@ -151,8 +207,8 @@ export function DebriefScreen({
             </motion.div>
 
             <div className="flex flex-col gap-0.5">
-              <span className="text-xs font-semibold tracking-wider text-amber-400">
-                After-Action Debrief
+              <span className="font-mono text-[11px] font-semibold tracking-wider uppercase text-amber-400">
+                After-Action Debrief · Base x{baseMultiplier.toFixed(1)}
               </span>
               <h2
                 id="debrief-title"
@@ -165,13 +221,11 @@ export function DebriefScreen({
           </div>
 
           <div className="flex flex-col sm:items-end shrink-0">
-            <span className="text-xs font-medium text-slate-400">Final Score</span>
-            <span
-              className={`font-mono tabular-nums text-3xl sm:text-4xl font-bold ${
-                breakdown.finalScore < 0 ? 'text-red-400' : 'text-amber-400'
-              }`}
-            >
-              {breakdown.finalScore.toLocaleString()}
+            <span className="text-xs font-medium text-slate-400">
+              {rollupDone ? 'Final Score' : 'Tallying (click to skip)'}
+            </span>
+            <span className="font-mono tabular-nums text-3xl sm:text-4xl font-bold text-amber-400">
+              {displayScore.toLocaleString()}
             </span>
             <div className="flex items-center gap-1.5 text-xs pt-0.5">
               {breakdown.isNewHighScore ? (
@@ -188,47 +242,73 @@ export function DebriefScreen({
           </div>
         </div>
 
-        {/* Global Pilot Standing Banner */}
-        <div className="rounded-lg border border-slate-800 bg-[#10161C] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        {/* Newly Unlocked Cosmetics / Directive Set Celebration Banner */}
+        {(breakdown.newlyUnlockedCosmetics.length > 0 || breakdown.directiveSetCompletedThisRun) && (
+          <div className="rounded-xl border border-amber-400/50 bg-amber-500/12 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="w-5 h-5 text-amber-300 shrink-0" />
+              <div className="text-xs">
+                <div className="font-bold text-amber-200">
+                  {breakdown.directiveSetCompletedThisRun
+                    ? `Directive Set Complete! Base Multiplier raised to x${baseMultiplier.toFixed(1)}`
+                    : 'New Hangar Cosmetic Unlocked!'}
+                </div>
+                {breakdown.newlyUnlockedCosmetics.length > 0 && (
+                  <div className="text-slate-200">
+                    Unlocked: {breakdown.newlyUnlockedCosmetics.join(', ')}
+                  </div>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onReturnToMenu(true)}
+              className="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#0B0F19] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Palette className="w-3.5 h-3.5" />
+              <span>Equip in Hangar</span>
+            </button>
+          </div>
+        )}
+
+        {/* Global Pilot Standing (1-Read Histogram Powered) */}
+        <div className="rounded-xl border border-slate-800 bg-[#0B1018] px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           {submittingRank ? (
             <span className="text-xs font-mono text-slate-300">
-              Syncing global pilot standing...
+              Verifying sortie & computing global standing...
             </span>
           ) : rankError ? (
-            <span className="text-xs text-red-400">{rankError}</span>
+            <span className="text-xs text-rose-400">{rankError}</span>
           ) : currentUid && standing ? (
-            <>
-              <div className="flex items-center gap-3">
-                <Award className="w-5 h-5 text-amber-400 shrink-0" />
-                <div className="flex flex-col">
-                  <span className="text-sm font-bold text-white font-mono">
-                    Global Rank #{standing.rank} of {standing.totalPlayers}{' '}
-                    <span className="text-emerald-400">· Top {standing.topPercentile}%</span>
-                  </span>
-                  <span className="text-xs text-slate-400">
-                    {callsign} · {profile?.rankTitle ?? 'Flight Cadet'}
-                    {standing.isPersonalBest ? ' · Recorded on Global Board' : ' · Personal Best Kept'}
-                  </span>
-                </div>
+            <div className="flex items-center gap-3">
+              <Award className="w-5 h-5 text-amber-400 shrink-0" />
+              <div className="flex flex-col">
+                <span className="text-sm font-bold text-white font-mono">
+                  Global Rank #{standing.rank} of {standing.totalPlayers}{' '}
+                  <span className="text-emerald-400">· Top {standing.topPercentile}%</span>
+                </span>
+                <span className="text-xs text-slate-400">
+                  {callsign} · {profile?.rankTitle ?? 'Flight Cadet'}
+                </span>
               </div>
-            </>
+            </div>
           ) : (
             <>
               <div className="flex flex-col">
                 <span className="text-xs font-semibold text-slate-200">
                   {standing
                     ? `Estimated Standing: #${standing.rank} of ${standing.totalPlayers} (Top ${standing.topPercentile}%)`
-                    : 'Compare your sortie against pilots worldwide'}
+                    : 'Sign in to post scores & sync cosmetics across devices'}
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  Sign in with Google to officially post this score & unlock Pilot Ranks.
+                  Google sign-in syncs your global rank, directives, and hangar coatings.
                 </span>
               </div>
               <button
                 type="button"
                 disabled={signingIn}
                 onClick={onSignInAndSubmit}
-                className="h-9 px-3.5 shrink-0 inline-flex items-center justify-center gap-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-[#14191F] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                className="h-8 px-3 shrink-0 inline-flex items-center justify-center gap-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-[#0B0F19] text-xs font-bold cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5" />
                 <span>{signingIn ? 'Signing in...' : 'Post Global Rank'}</span>
@@ -237,46 +317,89 @@ export function DebriefScreen({
           )}
         </div>
 
-        {/* Itemized Score Ledger */}
-        <div className="divide-y divide-slate-800/80 text-sm">
-          {rows.map((row) => {
-            const sign = row.total > 0 ? '+' : '';
-            const valColor =
-              row.total > 0
-                ? 'text-emerald-400'
-                : row.total < 0
-                  ? row.label.includes('Friendly Fire')
-                    ? 'text-red-400'
-                    : 'text-slate-300'
-                  : 'text-slate-500';
+        {/* Combat Summary Grid */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          {statsGrid.map((st) => (
+            <div
+              key={st.label}
+              className="rounded-lg bg-white/[0.03] border border-white/[0.07] px-3 py-2"
+            >
+              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                {st.label}
+              </div>
+              <div className={`font-mono text-sm font-bold mt-0.5 ${st.tone}`}>{st.value}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* Sector Medals Row */}
+        {breakdown.sectorMedals.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400 mr-1">
+              Sector Medals
+            </span>
+            {breakdown.sectorMedals.map((m) => (
+              <span
+                key={m.sector}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono text-[11px] font-bold ${medalTone(
+                  m.medal
+                )}`}
+              >
+                <Medal className="w-3 h-3" />
+                S{m.sector} {m.medal}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Rolling Tactical Directives Progress */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {activeDirectives.map((dir) => {
+            const pct = Math.min(100, Math.round((dir.progress / Math.max(1, dir.target)) * 100));
             return (
-              <div key={row.label} className="py-2 flex items-center justify-between gap-4">
-                <div className="flex flex-col sm:flex-row sm:items-baseline gap-0.5 sm:gap-3">
-                  <span className="text-slate-200 font-medium">{row.label}</span>
-                  <span className="font-mono tabular-nums text-xs text-slate-500">{row.detail}</span>
+              <div
+                key={dir.id}
+                className="rounded-lg bg-white/[0.03] border border-white/10 px-3 py-2"
+              >
+                <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-200">
+                  <span className="truncate">{dir.title}</span>
+                  {dir.completed ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <span className="font-mono text-amber-300 shrink-0">
+                      {dir.progress}/{dir.target}
+                    </span>
+                  )}
                 </div>
-                <span className={`font-mono tabular-nums font-bold ${valColor}`}>
-                  {sign}
-                  {row.total.toLocaleString()}
-                </span>
+                <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-1.5">
+                  <div
+                    className={`h-full ${dir.completed ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
               </div>
             );
           })}
         </div>
 
+        {/* Actionable Next Goal / What Went Wrong Tip */}
+        <div className="rounded-lg bg-sky-950/35 border border-sky-400/30 px-3.5 py-2 flex items-start gap-2.5 text-xs text-sky-100">
+          <Lightbulb className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+          <span>
+            <strong className="text-amber-300">Next Goal:</strong> {breakdown.nextGoalTip}
+          </span>
+        </div>
+
         {/* Actions */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-white/10">
-          <motion.button
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1 border-t border-white/10">
+          <button
             type="button"
-            onClick={onReturnToMenu}
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.97 }}
-            transition={{ type: 'spring', stiffness: 460, damping: 24 }}
-            className="h-11 px-5 inline-flex items-center justify-center gap-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-amber-400"
+            onClick={() => onReturnToMenu(false)}
+            className="h-11 px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Briefing & Rankings</span>
-          </motion.button>
+            <span>3D Hangar & Loadout</span>
+          </button>
 
           <motion.button
             type="button"
@@ -284,7 +407,7 @@ export function DebriefScreen({
             whileHover={{ scale: 1.03, y: -1 }}
             whileTap={{ scale: 0.96 }}
             transition={{ type: 'spring', stiffness: 460, damping: 24 }}
-            className="h-11 px-7 inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-amber-400 to-amber-500 hover:brightness-110 text-[#0E141C] font-display text-xl font-bold tracking-wide shadow-[0_6px_22px_rgba(245,158,11,0.3)] cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-white"
+            className="h-11 px-8 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F6B868] via-[#F2A66B] to-[#E88274] hover:brightness-110 text-[#0B0F19] font-display text-xl font-bold tracking-wide shadow-[0_6px_22px_rgba(246,184,104,0.34)] cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-4 h-4" />
             <span>Fly Again</span>

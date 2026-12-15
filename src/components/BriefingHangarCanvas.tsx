@@ -1,26 +1,31 @@
 'use client';
 
-import { OrbitControls, Sparkles } from '@react-three/drei';
+import { Html, OrbitControls, Sparkles } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Component, type ReactNode, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { Shared3DAssets } from '../game/models3d';
+import { applyCosmeticLoadoutToAssets } from '../game/progression';
 import {
   CHUNK_LENGTH,
   createCanyonChunkGeometry,
   createDesertTerrainTextures,
   populateCanyonChunk,
 } from '../game/terrain3d';
+import type { EquippedCosmetics } from '../game/types';
 
-export type HangarCameraPreset = 'cruise' | 'cockpit' | 'tactical';
-export type HangarInspectSystem = 'airframe' | 'ordnance' | 'defense';
+export type HangarCameraPreset = 'cruise' | 'cockpit' | 'ordnance' | 'exhaust';
+export type HangarHotspotId = 'nose' | 'bay' | 'nozzles' | null;
 
 interface BriefingHangarCanvasProps {
   cameraPreset: HangarCameraPreset;
-  inspectSystem: HangarInspectSystem;
+  activeHotspot: HangarHotspotId;
+  equippedCosmetics: EquippedCosmetics;
   afterburnerBoost: boolean;
+  showHotspots: boolean;
+  onSelectHotspot: (id: HangarHotspotId) => void;
   onToggleAfterburner: () => void;
 }
 
@@ -28,9 +33,39 @@ const CAMERA_PRESETS: Record<
   HangarCameraPreset,
   { pos: [number, number, number]; target: [number, number, number] }
 > = {
-  cruise: { pos: [7.6, 2.8, 9.2], target: [0.4, -1.25, -0.4] },
-  cockpit: { pos: [-4.4, 1.8, -5.6], target: [0, -0.4, -0.8] },
-  tactical: { pos: [0.2, 11.8, 5.2], target: [0, -0.6, -1.0] },
+  cruise: { pos: [7.8, 3.0, 9.4], target: [0, -0.5, -0.2] },
+  cockpit: { pos: [-4.0, 1.85, -6.2], target: [0, 0.1, -2.4] },
+  ordnance: { pos: [5.2, -1.1, 2.4], target: [0, -0.5, -0.2] },
+  exhaust: { pos: [4.6, 1.9, 8.6], target: [0, 0.1, 3.6] },
+};
+
+const HOTSPOT_META: Record<
+  Exclude<HangarHotspotId, null>,
+  {
+    pos: [number, number, number];
+    tag: string;
+    title: string;
+    detail: string;
+  }
+> = {
+  nose: {
+    pos: [0, 0.45, -4.4],
+    tag: 'GAU-8',
+    title: '30mm Rotary & Focus Optics',
+    detail: 'Zero bullet score tax. Hold Shift for tight Focus grouping and Sector Accuracy bonuses.',
+  },
+  bay: {
+    pos: [0, -0.55, -0.4],
+    tag: 'MK-82',
+    title: 'Internal CCIP Bomb Bay',
+    detail: '3x 500-lb bombs with live parabolic CCIP sight. Supply Drops mutate into 5-bomblet clusters.',
+  },
+  nozzles: {
+    pos: [0, 0.45, 4.6],
+    tag: 'MACH',
+    title: 'Twin Vectoring Afterburners',
+    detail: 'Dive Boost [W] triggers x1.5 Canyon Skim multiplier. Fill Flow to ignite Akatsuki Fever.',
+  },
 };
 
 const _targetCamPos = new THREE.Vector3();
@@ -78,9 +113,12 @@ function EnvironmentRig() {
 
 interface HangarSceneProps {
   cameraPreset: HangarCameraPreset;
-  inspectSystem: HangarInspectSystem;
+  activeHotspot: HangarHotspotId;
+  equippedCosmetics: EquippedCosmetics;
   afterburnerBoost: boolean;
+  showHotspots: boolean;
   reducedMotion: boolean;
+  onSelectHotspot: (id: HangarHotspotId) => void;
   onToggleAfterburner: () => void;
 }
 
@@ -95,9 +133,12 @@ interface HangarResources {
 
 function AkatsukiHangarScene({
   cameraPreset,
-  inspectSystem,
+  activeHotspot,
+  equippedCosmetics,
   afterburnerBoost,
+  showHotspots,
   reducedMotion,
+  onSelectHotspot,
   onToggleAfterburner,
 }: HangarSceneProps) {
   const { gl, camera } = useThree();
@@ -109,8 +150,11 @@ function AkatsukiHangarScene({
   const chunkZRef = useRef<{ a: number; b: number }>({ a: -18, b: -18 - CHUNK_LENGTH });
   const [hoveredJet, setHoveredJet] = useState(false);
   const [resources, setResources] = useState<HangarResources | null>(null);
+  const plumeColorsRef = useRef<{ light: number; boost: number }>({
+    light: 0xff9b3d,
+    boost: 0xffc978,
+  });
 
-  // Build & dispose shared procedural PBR assets in StrictMode-safe effect lifecycle
   useEffect(() => {
     const maxAniso = gl.capabilities.getMaxAnisotropy();
     const assets = new Shared3DAssets(false, maxAniso);
@@ -128,7 +172,6 @@ function AkatsukiHangarScene({
       metalness: 0.04,
     });
 
-    // Populate initial canyon terrain chunks before first render
     const tmpA = new THREE.Mesh(chunkGeoA, terrainMat);
     populateCanyonChunk(tmpA, chunkZRef.current.a);
     chunkGeoA.computeVertexNormals();
@@ -137,9 +180,9 @@ function AkatsukiHangarScene({
     populateCanyonChunk(tmpB, chunkZRef.current.b);
     chunkGeoB.computeVertexNormals();
 
-    // Clean showcase defaults on aircraft overlays
     warthog.hitOverlay.visible = false;
     warthog.coreMarker.visible = false;
+    warthog.grazeRing.visible = false;
     warthog.muzzleFlash.visible = false;
     warthog.muzzleLight.intensity = 0;
 
@@ -164,7 +207,16 @@ function AkatsukiHangarScene({
     };
   }, [gl]);
 
-  // Sync cursor feedback for raycasted 3D jet hover (ui-ux-pro-max raycast rule)
+  // Live 3D cosmetic material/plume swap in Hangar!
+  useEffect(() => {
+    if (!resources) return;
+    const visual = applyCosmeticLoadoutToAssets(resources.assets, equippedCosmetics);
+    plumeColorsRef.current = {
+      light: visual.plumeLightHex,
+      boost: visual.plumeBoostHex,
+    };
+  }, [equippedCosmetics, resources]);
+
   useEffect(() => {
     document.body.style.cursor = hoveredJet ? 'pointer' : 'auto';
     return () => {
@@ -172,7 +224,6 @@ function AkatsukiHangarScene({
     };
   }, [hoveredJet]);
 
-  // Smooth camera glide when preset changes
   const presetSnapRef = useRef<{ active: boolean; preset: HangarCameraPreset }>({
     active: false,
     preset: cameraPreset,
@@ -191,18 +242,20 @@ function AkatsukiHangarScene({
     }
   }, [cameraPreset, camera, reducedMotion]);
 
-  // Toggle system inspection highlights (Mk-82 bay / Graze aura)
+  // Highlight belly ordnance bay when 'bay' hotspot is selected
   useEffect(() => {
     if (!resources) return;
     const { warthog } = resources;
-    warthog.grazeRing.visible = inspectSystem === 'defense';
-    warthog.coreMarker.visible = inspectSystem === 'defense';
-    warthog.bombBayGlow.visible = inspectSystem === 'ordnance';
+    const inspectBay = activeHotspot === 'bay';
+    warthog.bombBayGlow.visible = inspectBay;
+    if (inspectBay) {
+      (warthog.bombBayGlow.material as THREE.MeshBasicMaterial).opacity = 0.62;
+    }
     for (const bomb of warthog.wingBombs) {
       bomb.visible = true;
-      bomb.scale.setScalar(inspectSystem === 'ordnance' ? 1.18 : 1.0);
+      bomb.scale.setScalar(inspectBay ? 1.2 : 1.0);
     }
-  }, [inspectSystem, resources]);
+  }, [activeHotspot, resources]);
 
   const scrollZRef = useRef(0);
   const thrustRef = useRef(0.75);
@@ -211,7 +264,6 @@ function AkatsukiHangarScene({
     const dt = Math.min(0.05, rawDelta);
     const t = state.clock.elapsedTime;
 
-    // 1. Camera preset glide (yields immediately when user grabs OrbitControls)
     if (presetSnapRef.current.active && controlsRef.current) {
       const cfg = CAMERA_PRESETS[presetSnapRef.current.preset];
       _targetCamPos.set(...cfg.pos);
@@ -227,8 +279,8 @@ function AkatsukiHangarScene({
     if (!resources) return;
     const { warthog } = resources;
 
-    // 2. Smooth afterburner & Mach shock diamond animation
-    const targetThrust = afterburnerBoost ? 1.55 : hoveredJet ? 1.05 : 0.72;
+    const boosted = afterburnerBoost || activeHotspot === 'nozzles';
+    const targetThrust = boosted ? 1.58 : hoveredJet ? 1.08 : 0.74;
     thrustRef.current = THREE.MathUtils.damp(thrustRef.current, targetThrust, 6, dt);
     const thrust = thrustRef.current;
     const pulse = reducedMotion ? 1.0 : 0.88 + Math.sin(t * 28) * 0.12;
@@ -248,24 +300,25 @@ function AkatsukiHangarScene({
       halo.scale.setScalar((0.85 + thrust * 0.45) * pulse);
     }
     warthog.afterburnerLight.intensity = 2.2 + thrust * 2.8;
+    warthog.afterburnerLight.color.setHex(
+      boosted ? plumeColorsRef.current.boost : plumeColorsRef.current.light
+    );
 
     if (!reducedMotion) {
       for (const fan of warthog.turbineFans) {
         fan.rotation.y += dt * (18 + thrust * 14);
       }
 
-      // 3. Subtle aerodynamic banking + floating dawn cruise motion
       if (aircraftGroupRef.current) {
         const hoverY = Math.sin(t * 1.35) * 0.14;
-        const bankZ = Math.sin(t * 0.75) * 0.085 + (afterburnerBoost ? 0.04 * Math.sin(t * 2.2) : 0);
-        const pitchX = Math.cos(t * 1.1) * 0.025 - (afterburnerBoost ? 0.035 : 0);
+        const bankZ = Math.sin(t * 0.75) * 0.075 + (boosted ? 0.035 * Math.sin(t * 2.2) : 0);
+        const pitchX = Math.cos(t * 1.1) * 0.022 - (boosted ? 0.03 : 0);
         aircraftGroupRef.current.position.y = hoverY;
         aircraftGroupRef.current.rotation.z = bankZ;
         aircraftGroupRef.current.rotation.x = pitchX;
       }
 
-      // 4. Seamless desert canyon flyover scrolling beneath the aircraft
-      const flySpeed = afterburnerBoost ? 34 : 18;
+      const flySpeed = boosted ? 34 : 18;
       scrollZRef.current += flySpeed * dt;
       if (terrainGroupRef.current) {
         terrainGroupRef.current.position.z = scrollZRef.current;
@@ -280,13 +333,12 @@ function AkatsukiHangarScene({
         populateCanyonChunk(chunkBRef.current, chunkZRef.current.b);
         chunkBRef.current.geometry.computeVertexNormals();
       }
-
-      // Rotate graze shield aura softly when inspecting defense systems
-      if (inspectSystem === 'defense') {
-        warthog.grazeRing.rotation.z += dt * 0.8;
-      }
     }
   });
+
+  const hotspotEntries = Object.entries(HOTSPOT_META) as Array<
+    [Exclude<HangarHotspotId, null>, (typeof HOTSPOT_META)['nose']]
+  >;
 
   return (
     <>
@@ -294,7 +346,6 @@ function AkatsukiHangarScene({
       <fogExp2 attach="fog" args={['#d9a087', 0.0085]} />
       <EnvironmentRig />
 
-      {/* Mount Fuji Dawn 3-Point Atmospheric Lighting */}
       <hemisphereLight args={['#c7d4ff', '#9c6244', 1.15]} />
       <directionalLight
         position={[32, 38, 18]}
@@ -313,7 +364,6 @@ function AkatsukiHangarScene({
       />
       <directionalLight position={[-28, 16, -24]} intensity={1.15} color="#f28c80" />
 
-      {/* Sculpted JF-35 Akatsuki Hero Aircraft */}
       {resources && (
         <group
           ref={aircraftGroupRef}
@@ -327,11 +377,49 @@ function AkatsukiHangarScene({
             onToggleAfterburner();
           }}
         >
-          <primitive object={resources.warthog.root} dispose={null} scale={1.12} />
+          <primitive object={resources.warthog.root} dispose={null} scale={1.15} />
+
+          {/* 3 Interactive Diegetic 3D Spatial Hotspots pinned to the airframe */}
+          {showHotspots &&
+            hotspotEntries.map(([id, meta]) => {
+              const isOpen = activeHotspot === id;
+              return (
+                <Html key={id} position={meta.pos} center distanceFactor={13} zIndexRange={[10, 0]}>
+                  <div className="relative flex flex-col items-center select-none">
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onSelectHotspot(isOpen ? null : id);
+                      }}
+                      className={`h-7 px-2.5 rounded-full border font-mono text-[10px] font-bold tracking-wider uppercase transition-all cursor-pointer whitespace-nowrap shadow-lg ${
+                        isOpen
+                          ? 'bg-[#F6B868] border-white text-[#0B0F19] scale-105'
+                          : 'bg-[#0B0F19]/88 border-[#F6B868]/60 text-[#F6B868] hover:bg-[#F6B868] hover:text-[#0B0F19]'
+                      }`}
+                    >
+                      {meta.tag}
+                    </button>
+                    {isOpen && (
+                      <div
+                        onClick={(ev) => ev.stopPropagation()}
+                        className="mt-2 w-56 rounded-xl bg-[#0B0F19]/94 border border-[#F6B868]/45 p-3 text-left shadow-2xl"
+                      >
+                        <div className="font-display text-sm font-bold text-white leading-tight">
+                          {meta.title}
+                        </div>
+                        <p className="mt-1 text-[11px] leading-snug text-slate-300">
+                          {meta.detail}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </Html>
+              );
+            })}
         </group>
       )}
 
-      {/* Sunlit Desert Canyon Dust Motes */}
       {!reducedMotion && (
         <Sparkles
           count={afterburnerBoost ? 110 : 70}
@@ -344,7 +432,6 @@ function AkatsukiHangarScene({
         />
       )}
 
-      {/* Endless Sculpted Canyon Terrain Flyover Floor */}
       {resources && (
         <group ref={terrainGroupRef} position={[0, -10.5, 0]}>
           <mesh
@@ -371,10 +458,10 @@ function AkatsukiHangarScene({
         enablePan={false}
         enableDamping
         dampingFactor={0.055}
-        minDistance={6.2}
+        minDistance={5.8}
         maxDistance={19}
         minPolarAngle={0.2}
-        maxPolarAngle={Math.PI * 0.47}
+        maxPolarAngle={Math.PI * 0.54}
         onStart={() => {
           presetSnapRef.current.active = false;
         }}
@@ -385,8 +472,11 @@ function AkatsukiHangarScene({
 
 export function BriefingHangarCanvas({
   cameraPreset,
-  inspectSystem,
+  activeHotspot,
+  equippedCosmetics,
   afterburnerBoost,
+  showHotspots,
+  onSelectHotspot,
   onToggleAfterburner,
 }: BriefingHangarCanvasProps) {
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -423,16 +513,19 @@ export function BriefingHangarCanvas({
             state.gl.domElement.setAttribute('role', 'img');
             state.gl.domElement.setAttribute(
               'aria-label',
-              'Interactive 3D JF-35 Akatsuki stealth aircraft flying over a golden-hour desert canyon. Drag to rotate, scroll to zoom, or click aircraft to ignite afterburners.'
+              'Interactive 3D JF-35 Akatsuki stealth aircraft over a golden-hour desert canyon. Drag to rotate, click hotspots to inspect, or click aircraft to ignite afterburners.'
             );
             state.gl.domElement.style.touchAction = 'none';
           }}
         >
           <AkatsukiHangarScene
             cameraPreset={cameraPreset}
-            inspectSystem={inspectSystem}
+            activeHotspot={activeHotspot}
+            equippedCosmetics={equippedCosmetics}
             afterburnerBoost={afterburnerBoost}
+            showHotspots={showHotspots}
             reducedMotion={reducedMotion}
+            onSelectHotspot={onSelectHotspot}
             onToggleAfterburner={onToggleAfterburner}
           />
         </Canvas>

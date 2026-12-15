@@ -1,6 +1,6 @@
 'use client';
 
-import { Bomb, Pause, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { CheckCircle2, Circle, Flame, Pause, ShieldAlert, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { HudSnapshot } from '../game/types';
 
@@ -13,7 +13,12 @@ interface TacticalHudProps {
   onDropBomb: () => void;
 }
 
-const TACTILE_SPRING = { type: 'spring', stiffness: 460, damping: 26 } as const;
+function mutationLabel(kind: HudSnapshot['weaponMutation']): string {
+  if (kind === 'cluster_mk82') return 'CLUSTER MK-82';
+  if (kind === 'twin_laser') return 'TWIN LASER PODS';
+  if (kind === 'wingman_drone') return 'WINGMAN DRONE';
+  return '';
+}
 
 export function TacticalHud({
   hud,
@@ -23,291 +28,426 @@ export function TacticalHud({
   onTriggerEmp,
   onDropBomb,
 }: TacticalHudProps) {
-  const sectorLabel =
+  const hullPct = Math.max(0, Math.min(1, hud.aircraftHp / Math.max(1, hud.aircraftMaxHp)));
+  const flowPct = Math.max(0, Math.min(1, hud.flowCharge / 100));
+  const obj = hud.sectorObjective;
+
+  // Curved diegetic SVG arc math around aircraft
+  const arcRadius = 46;
+  const arcSpanLen = Math.PI * arcRadius * 0.58; // ~105 deg arc on each wing flank
+  const hullOffset = arcSpanLen * (1 - hullPct);
+  const flowOffset = arcSpanLen * (1 - flowPct);
+
+  const hullArcOpacity = hud.hullChangedRecently || hullPct < 0.85 ? 0.96 : 0.18;
+  const flowArcOpacity = hud.flowChangedRecently || hud.feverActive ? 0.96 : 0.18;
+
+  const sectorHeading =
     hud.gameMode === 'sortie'
-      ? `Sector ${hud.currentSector} / ${hud.totalSectors}`
-      : `Sector ${hud.currentSector}`;
-  const empReady = hud.flowCharge >= 100;
-  const hasBombs = hud.bombsReady > 0;
-  const hullPct = Math.round((hud.aircraftHp / Math.max(1, hud.aircraftMaxHp)) * 100);
-  const hullCritical = hullPct <= 25;
+      ? `SECTOR ${hud.currentSector}/${hud.totalSectors}`
+      : `ENDLESS S${hud.currentSector} · ${hud.distanceMeters.toLocaleString()}m`;
 
   return (
-    <header className="relative z-20 w-full bg-[#0B1017]/88 backdrop-blur-md border-b border-white/10 text-slate-100 select-none shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
-      <div className="w-full px-4 lg:px-6 py-2 flex items-center justify-between gap-3">
-        {/* Left: Core Mission Targets & Combat Forces */}
-        <div className="flex items-center gap-2.5 lg:gap-3.5 min-w-0 overflow-x-auto">
-          <div
-            className="flex items-baseline gap-1.5 shrink-0 px-2 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]"
-            title="Fortified Command Bunkers remaining"
-          >
-            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Bunkers
-            </span>
-            <span className="font-mono tabular-nums text-sm lg:text-base font-bold text-amber-400">
-              {hud.bunkersRemaining}
-            </span>
+    <>
+      {/* Minimal Corner-Anchored Top HUD (Zero backdrop-blur over WebGL!) */}
+      <header className="pointer-events-none fixed top-0 inset-x-0 z-20 px-4 pt-3 flex items-start justify-between gap-3 select-none">
+        {/* Top-Left: Score, Live Combo Multiplier, Canyon Skim & Active Mutation */}
+        <div className="pointer-events-auto flex flex-col gap-1.5 min-w-[190px]">
+          <div className="rounded-xl bg-[#0B1017]/88 border border-white/12 px-3.5 py-2 shadow-lg">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="font-mono text-[10px] uppercase tracking-widest text-slate-400">
+                Score
+              </span>
+              <span className="font-mono text-[10px] text-slate-400">
+                Base x{hud.baseMultiplier.toFixed(1)}
+              </span>
+            </div>
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono tabular-nums text-2xl font-bold text-amber-400 leading-none">
+                {hud.liveScore.toLocaleString()}
+              </span>
+              {hud.comboMultiplier > 1 && (
+                <span className="font-mono text-xs font-bold text-emerald-300">
+                  x{hud.comboMultiplier.toFixed(1)}
+                </span>
+              )}
+              {hud.canyonSkimActive && (
+                <span className="font-mono text-[11px] font-bold text-cyan-300">
+                  SKIM x1.5
+                </span>
+              )}
+            </div>
+            <div className="mt-1 flex items-center gap-2 text-[10px] font-mono text-slate-400">
+              <span>Allies {hud.friendliesAlive}</span>
+              <span>·</span>
+              <span>Tanks {hud.tanksRemaining}</span>
+              <span>·</span>
+              <span>{hud.airspeedKnots} KTS</span>
+            </div>
           </div>
 
-          <div className="flex items-baseline gap-1.5 shrink-0 px-2 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Tanks
-            </span>
-            <span className="font-mono tabular-nums text-sm lg:text-base font-bold text-orange-400">
-              {hud.tanksRemaining}
-            </span>
-          </div>
-
-          <div className="flex items-baseline gap-1.5 shrink-0 px-2 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Allies
-            </span>
-            <span className="font-mono tabular-nums text-sm lg:text-base font-bold text-sky-400">
-              {hud.friendliesAlive}
-            </span>
-          </div>
-
-          <div className="hidden md:flex items-baseline gap-1.5 shrink-0 px-2 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Graze
-            </span>
-            <span className="font-mono tabular-nums text-sm font-bold text-cyan-300">
-              {hud.grazeCount}
-            </span>
-          </div>
-
+          {/* Active 8s Weapon Mutation Bar */}
           <AnimatePresence>
-            {hud.combo > 1 && (
+            {hud.weaponMutation && (
               <motion.div
-                key="combo-chain"
-                initial={{ opacity: 0, scale: 0.82, y: -4 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.85 }}
-                transition={TACTILE_SPRING}
-                className="hidden lg:flex flex-col justify-center shrink-0 min-w-[64px] px-2.5 py-0.5 rounded-md bg-amber-500/12 border border-amber-400/35 shadow-[0_0_16px_rgba(245,158,11,0.18)]"
+                initial={{ opacity: 0, x: -12 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -12 }}
+                className="rounded-lg bg-[#0B1017]/92 border border-emerald-400/55 px-3 py-1.5 shadow-lg"
               >
-                <div className="flex items-baseline justify-between gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-200/80">
-                    Chain
-                  </span>
-                  <motion.span
-                    key={hud.combo}
-                    initial={{ scale: 1.25 }}
-                    animate={{ scale: 1 }}
-                    transition={TACTILE_SPRING}
-                    className="font-mono tabular-nums text-sm font-bold text-amber-300"
-                  >
-                    x{hud.combo}
-                  </motion.span>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono font-bold text-emerald-300">
+                  <span>{mutationLabel(hud.weaponMutation)}</span>
+                  <span>{hud.mutationTimer.toFixed(1)}s</span>
                 </div>
-                <div className="w-full h-1 bg-slate-900/90 rounded-full overflow-hidden mt-0.5">
+                <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-1">
                   <div
-                    className="h-full bg-gradient-to-r from-amber-400 to-yellow-300 transition-[width] duration-75"
-                    style={{ width: `${Math.round(hud.comboTimer * 100)}%` }}
+                    className="h-full bg-emerald-400 transition-[width] duration-75"
+                    style={{
+                      width: `${Math.round((hud.mutationTimer / Math.max(0.1, hud.mutationDuration)) * 100)}%`,
+                    }}
                   />
                 </div>
               </motion.div>
             )}
           </AnimatePresence>
 
-          {/* Live Aerodynamic Airspeed & Throttle */}
-          <div className="hidden xl:flex items-center gap-2 shrink-0 font-mono tabular-nums text-xs px-2.5 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]">
-            <span
-              className={
-                hud.throttleMode === 'BOOST'
-                  ? 'text-emerald-400 font-bold drop-shadow-[0_0_8px_rgba(52,211,153,0.45)]'
-                  : hud.throttleMode === 'BRAKE'
-                    ? 'text-sky-300 font-bold'
-                    : 'text-slate-200 font-semibold'
-              }
-            >
-              {hud.airspeedKnots} KTS
-            </span>
-            <span className="text-slate-600">·</span>
-            <span className="text-slate-400">{hud.altitudeFt} FT</span>
-          </div>
+          {/* Akatsuki Fever Overdrive Banner */}
+          <AnimatePresence>
+            {hud.feverActive && (
+              <motion.button
+                type="button"
+                onClick={onTriggerEmp}
+                initial={{ opacity: 0, scale: 0.92 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.92 }}
+                className="rounded-lg bg-purple-950/92 border border-purple-400/75 px-3 py-1.5 text-left cursor-pointer shadow-lg"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono font-bold text-purple-200">
+                  <span className="inline-flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-purple-300" />
+                    AKATSUKI FEVER
+                  </span>
+                  <span>{hud.feverRemaining.toFixed(1)}s [E]</span>
+                </div>
+                <div className="w-full h-1 bg-purple-950 rounded-full overflow-hidden mt-1">
+                  <div
+                    className="h-full bg-gradient-to-r from-fuchsia-400 to-purple-300"
+                    style={{
+                      width: `${Math.round((hud.feverRemaining / Math.max(0.1, hud.feverDuration)) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </motion.button>
+            )}
+          </AnimatePresence>
         </div>
 
-        {/* Right: Mk-82 Bomb Bay, Flow EMP, Hull Integrity, Sector, Score & Controls */}
-        <div className="flex items-center gap-2.5 lg:gap-3.5 shrink-0">
-          {/* Interactive Mk-82 Bomb Rack Trigger with individual bomb pips */}
-          <motion.button
-            type="button"
-            disabled={!hasBombs}
-            onClick={onDropBomb}
-            whileHover={hasBombs ? { scale: 1.03, y: -1 } : undefined}
-            whileTap={hasBombs ? { scale: 0.95 } : undefined}
-            transition={TACTILE_SPRING}
-            title="Drop Mk-82 Bomb onto CCIP reticle (F / B / Right-Click)"
-            className={`relative h-8 px-2.5 inline-flex items-center gap-2 rounded-md border font-mono text-xs font-bold transition-colors whitespace-nowrap overflow-hidden focus-visible:outline-2 focus-visible:outline-white ${
-              hasBombs
-                ? hud.ccipLocked
-                  ? 'bg-emerald-500 hover:bg-emerald-400 border-emerald-300 text-[#0B1017] cursor-pointer shadow-[0_0_18px_rgba(16,185,129,0.45)]'
-                  : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/55 text-amber-300 cursor-pointer shadow-[0_0_12px_rgba(245,158,11,0.14)]'
-                : 'bg-slate-800/70 border-slate-700 text-slate-500 cursor-not-allowed'
-            }`}
-          >
-            <Bomb className="w-3.5 h-3.5 shrink-0" />
-            <span>{hud.ccipLocked && hasBombs ? 'LOCK [F]' : 'MK-82 [F]'}</span>
-            <span className="flex items-center gap-1" aria-label={`${hud.bombsReady} of ${hud.maxBombs} bombs ready`}>
-              {Array.from({ length: hud.maxBombs }).map((_, idx) => {
-                const loaded = idx < hud.bombsReady;
-                return (
-                  <span
-                    key={idx}
-                    className={`w-1.5 h-3 rounded-xs transition-all ${
-                      loaded
-                        ? hud.ccipLocked
-                          ? 'bg-[#0B1017]'
-                          : 'bg-amber-300 shadow-[0_0_6px_rgba(252,211,77,0.7)]'
-                        : 'bg-white/15'
-                    }`}
-                  />
-                );
-              })}
-            </span>
-            {hud.bombsReady < hud.maxBombs && (
+        {/* Top-Center: Compact Sector Progress, Mandatory Primary Objective & Boss HP */}
+        <div className="flex flex-col items-center gap-1.5 max-w-md w-full">
+          <div className="rounded-xl bg-[#0B1017]/88 border border-white/12 px-4 py-2 w-full shadow-lg">
+            <div className="flex items-center justify-between gap-3 text-[11px] font-mono">
+              <span className="font-bold text-amber-300">{sectorHeading}</span>
               <span
-                className="absolute bottom-0 left-0 h-0.5 bg-amber-400/80 transition-[width] duration-100"
-                style={{ width: `${Math.round(hud.bombReloadProgress * 100)}%` }}
-              />
-            )}
-          </motion.button>
-
-          {/* Flow EMP Charge Bar / Trigger Button */}
-          {empReady ? (
-            <motion.button
-              type="button"
-              onClick={onTriggerEmp}
-              initial={{ scale: 0.9 }}
-              animate={{ scale: [1, 1.04, 1] }}
-              transition={{ repeat: Infinity, duration: 1.5, ease: 'easeInOut' }}
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.94 }}
-              title="Trigger Flow EMP Pulse (E)"
-              className="h-8 px-3 inline-flex items-center gap-1.5 rounded-md bg-sky-400 hover:bg-sky-300 text-[#0B1017] font-mono text-xs font-bold tracking-wide transition-colors cursor-pointer whitespace-nowrap shadow-[0_0_20px_rgba(56,189,248,0.5)] focus-visible:outline-2 focus-visible:outline-white"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>EMP [E]</span>
-            </motion.button>
-          ) : (
-            <div
-              className="hidden sm:flex items-center gap-1.5 shrink-0 px-2 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]"
-              title="Graze orbs and bomb targets to charge Flow EMP"
-            >
-              <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                Flow
+                className={
+                  obj.primaryDone
+                    ? 'text-emerald-400 font-bold'
+                    : obj.gateHolding
+                      ? 'text-rose-400 font-bold animate-pulse'
+                      : 'text-slate-200 font-semibold'
+                }
+              >
+                {obj.gateHolding ? 'ORBIT HOLD · ' : ''}
+                {obj.primaryLabel}
               </span>
-              <div className="w-14 h-2 bg-slate-900 rounded-full overflow-hidden">
+            </div>
+
+            {/* Boss HP Bar OR Sector Progress Bar */}
+            {obj.isBossSector && obj.bossMaxHp > 0 && !obj.primaryDone ? (
+              <div className="mt-1.5">
+                <div className="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden border border-rose-500/40">
+                  <div
+                    className="h-full bg-gradient-to-r from-rose-600 via-orange-500 to-amber-400 transition-[width] duration-100"
+                    style={{ width: `${Math.round((obj.bossHp / obj.bossMaxHp) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="mt-1.5 w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-[width] duration-150"
-                  style={{ width: `${hud.flowCharge}%` }}
+                  className={`h-full transition-[width] duration-150 ${
+                    obj.primaryDone ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                  style={{ width: `${Math.round(hud.sectorProgress * 100)}%` }}
                 />
               </div>
-              <span className="font-mono tabular-nums text-xs font-semibold text-sky-300 w-7 text-right">
-                {hud.flowCharge}%
+            )}
+
+            {/* Compact Optional Secondary & Skill Pips */}
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+              <span className={`inline-flex items-center gap-1 ${obj.secondary1Done ? 'text-emerald-400' : ''}`}>
+                {obj.secondary1Done ? <CheckCircle2 className="w-3 h-3" /> : <Circle className="w-3 h-3" />}
+                {obj.secondary1Label}
+              </span>
+              <span className={`inline-flex items-center gap-1 ${obj.secondary2Done ? 'text-emerald-400' : ''}`}>
+                {obj.secondary2Done ? <CheckCircle2 className="w-3 h-3" /> : <Circle className="w-3 h-3" />}
+                {obj.secondary2Label}
+              </span>
+              <span className={`inline-flex items-center gap-1 ${obj.skillDone ? 'text-amber-300' : ''}`}>
+                {obj.skillDone ? <CheckCircle2 className="w-3 h-3" /> : <Circle className="w-3 h-3" />}
+                {obj.skillLabel}
               </span>
             </div>
-          )}
+          </div>
 
-          {/* A-10 Titanium Hull Integrity */}
-          <div
-            className={`flex items-center gap-1.5 shrink-0 px-2 py-1 rounded-md border transition-colors ${
-              hullCritical
-                ? 'bg-red-500/15 border-red-500/50 animate-pulse'
-                : 'bg-white/[0.03] border-white/[0.06]'
+          {/* Non-Blocking Sector Clear & Medal Banner */}
+          <AnimatePresence>
+            {hud.sectorBanner && (
+              <motion.div
+                initial={{ opacity: 0, y: -10, scale: 0.95 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -8 }}
+                className="rounded-xl bg-[#0B1017]/94 border border-amber-400/60 px-4 py-2 text-center shadow-xl"
+              >
+                <div className="font-display text-lg font-bold tracking-wide text-amber-300 leading-tight">
+                  {hud.sectorBanner.title}
+                </div>
+                <div className="font-mono text-[11px] text-slate-200">
+                  {hud.sectorBanner.subtitle}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Top-Right: Quick Bomb Button, Mute & Pause */}
+        <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={hud.bombsReady <= 0 || hud.weaponsJamTimer > 0}
+            onClick={onDropBomb}
+            title="Drop Mk-82 Bomb (F / Right-Click)"
+            className={`h-9 px-3 rounded-lg border font-mono text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              hud.weaponsJamTimer > 0
+                ? 'bg-rose-950/90 border-rose-500/60 text-rose-300 cursor-not-allowed'
+                : hud.bombsReady > 0
+                  ? hud.ccipLocked
+                    ? 'bg-emerald-500 border-emerald-300 text-[#0B1017]'
+                    : 'bg-[#0B1017]/88 border-amber-400/50 text-amber-300 hover:bg-amber-500/20'
+                  : 'bg-[#0B1017]/75 border-white/10 text-slate-500 cursor-not-allowed'
             }`}
           >
-            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Hull
-            </span>
-            <div className="w-14 sm:w-16 h-2 bg-slate-900 rounded-full overflow-hidden">
-              <div
-                className={`h-full transition-[width] duration-150 ${
-                  hud.aircraftHp > 60
-                    ? 'bg-gradient-to-r from-emerald-500 to-emerald-400'
-                    : hud.aircraftHp > 25
-                      ? 'bg-gradient-to-r from-amber-500 to-amber-400'
-                      : 'bg-gradient-to-r from-red-600 to-rose-400'
-                }`}
-                style={{ width: `${hullPct}%` }}
-              />
-            </div>
-            <span
-              className={`font-mono tabular-nums text-xs font-bold whitespace-nowrap ${
-                hud.aircraftHp > 60
-                  ? 'text-emerald-400'
-                  : hud.aircraftHp > 25
-                    ? 'text-amber-400'
-                    : 'text-red-400'
-              }`}
-            >
-              {hud.aircraftHp}%
-            </span>
-          </div>
+            {hud.weaponsJamTimer > 0
+              ? `JAM ${hud.weaponsJamTimer.toFixed(1)}s`
+              : `MK-82 (${hud.bombsReady}/${hud.maxBombs})`}
+          </button>
 
-          <div className="hidden lg:flex items-center gap-2">
-            <span className="font-mono text-xs text-slate-400 whitespace-nowrap">{sectorLabel}</span>
-            <div className="w-14 h-1.5 bg-slate-900 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-amber-500 to-amber-300 transition-[width] duration-150"
-                style={{ width: `${Math.round(hud.sectorProgress * 100)}%` }}
-              />
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={onToggleMute}
+            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+            className="h-9 w-9 flex items-center justify-center rounded-lg bg-[#0B1017]/88 hover:bg-[#151E30] border border-white/12 text-slate-200 cursor-pointer"
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4 text-amber-300" />}
+          </button>
 
-          <div className="flex items-baseline gap-1.5 pl-1">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Score
-            </span>
-            <span
-              className={`font-mono tabular-nums text-base lg:text-lg font-bold ${
-                hud.liveScore < 0
-                  ? 'text-red-400'
-                  : 'text-amber-400 drop-shadow-[0_0_10px_rgba(245,158,11,0.28)]'
-              }`}
-            >
-              {hud.liveScore.toLocaleString()}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <motion.button
-              type="button"
-              onClick={onToggleMute}
-              whileHover={{ scale: 1.06 }}
-              whileTap={{ scale: 0.92 }}
-              transition={TACTILE_SPRING}
-              aria-label={muted ? 'Unmute sound' : 'Mute sound'}
-              title={muted ? 'Unmute sound' : 'Mute sound'}
-              className="h-8 w-8 flex items-center justify-center rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
-            >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4 text-amber-300" />}
-            </motion.button>
-            <motion.button
-              type="button"
-              onClick={onPause}
-              whileHover={{ scale: 1.04 }}
-              whileTap={{ scale: 0.94 }}
-              transition={TACTILE_SPRING}
-              aria-label="Pause game"
-              title="Pause (Esc)"
-              className="h-8 px-2.5 flex items-center gap-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-semibold text-slate-100 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
-            >
-              <Pause className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Pause</span>
-            </motion.button>
-          </div>
+          <button
+            type="button"
+            onClick={onPause}
+            aria-label="Pause game"
+            className="h-9 px-3 flex items-center gap-1.5 rounded-lg bg-[#0B1017]/88 hover:bg-[#151E30] border border-white/12 text-xs font-semibold text-slate-100 cursor-pointer"
+          >
+            <Pause className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Pause</span>
+          </button>
         </div>
-      </div>
+      </header>
 
-      {/* Subtle bottom progress hairline on smaller screens */}
-      <div className="lg:hidden w-full h-1 bg-slate-900">
-        <div
-          className="h-full bg-amber-500 transition-[width] duration-150"
-          style={{ width: `${Math.round(hud.sectorProgress * 100)}%` }}
-        />
+      {/* Diegetic World-Projected HUD Layer (Anchored directly to Aircraft & CCIP) */}
+      <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden select-none">
+        {/* 1. Curved Flanking Hull & Flow Arcs + Near-Jet Combo Gauge */}
+        {hud.aircraftScreenPos && (
+          <div
+            className="absolute -translate-x-1/2 -translate-y-1/2"
+            style={{
+              left: `${hud.aircraftScreenPos.x}px`,
+              top: `${hud.aircraftScreenPos.y}px`,
+            }}
+          >
+            <svg width="116" height="116" viewBox="0 0 116 116" className="overflow-visible">
+              {/* Left Arc: Titanium Hull Integrity */}
+              <g style={{ opacity: hullArcOpacity, transition: 'opacity 300ms ease' }}>
+                <circle
+                  cx="58"
+                  cy="58"
+                  r={arcRadius}
+                  fill="none"
+                  stroke="rgba(15,23,42,0.7)"
+                  strokeWidth="4.5"
+                  strokeDasharray={`${arcSpanLen} 999`}
+                  strokeLinecap="round"
+                  transform="rotate(128 58 58)"
+                />
+                <circle
+                  cx="58"
+                  cy="58"
+                  r={arcRadius}
+                  fill="none"
+                  stroke={hullPct > 0.55 ? '#10B981' : hullPct > 0.25 ? '#F59E0B' : '#EF4444'}
+                  strokeWidth="4.5"
+                  strokeDasharray={`${arcSpanLen} 999`}
+                  strokeDashoffset={hullOffset}
+                  strokeLinecap="round"
+                  transform="rotate(128 58 58)"
+                />
+              </g>
+
+              {/* Right Arc: Flow / Akatsuki Fever Gauge */}
+              <g style={{ opacity: flowArcOpacity, transition: 'opacity 300ms ease' }}>
+                <circle
+                  cx="58"
+                  cy="58"
+                  r={arcRadius}
+                  fill="none"
+                  stroke="rgba(15,23,42,0.7)"
+                  strokeWidth="4.5"
+                  strokeDasharray={`${arcSpanLen} 999`}
+                  strokeLinecap="round"
+                  transform="rotate(-52 58 58)"
+                />
+                <circle
+                  cx="58"
+                  cy="58"
+                  r={arcRadius}
+                  fill="none"
+                  stroke={hud.feverActive ? '#C084FC' : '#38BDF8'}
+                  strokeWidth="4.5"
+                  strokeDasharray={`${arcSpanLen} 999`}
+                  strokeDashoffset={flowOffset}
+                  strokeLinecap="round"
+                  transform="rotate(-52 58 58)"
+                />
+              </g>
+            </svg>
+
+            {/* Near-Jet Combo Multiplier + Next Threshold Gauge */}
+            {hud.combo >= 2 && (
+              <div className="absolute left-1/2 -translate-x-1/2 top-[102px] flex flex-col items-center">
+                <div className="flex items-baseline gap-1.5 font-mono text-xs font-bold whitespace-nowrap drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                  <span className="text-amber-300">{hud.combo} HIT</span>
+                  {hud.comboMultiplier > 1 && (
+                    <span className="text-emerald-300">· {hud.comboMultiplier.toFixed(1)}x</span>
+                  )}
+                </div>
+                <div className="w-20 h-1 bg-slate-950/90 rounded-full overflow-hidden mt-0.5">
+                  <div
+                    className="h-full bg-amber-400 transition-[width] duration-75"
+                    style={{ width: `${Math.round(hud.comboTimer * 100)}%` }}
+                  />
+                </div>
+                {hud.nextComboThreshold && (
+                  <span className="font-mono text-[9px] text-slate-300/90 drop-shadow mt-0.5">
+                    Next x{hud.nextComboThreshold}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 2. Diegetic Mk-82 Bomb Pips & Weapons Jam Ring around CCIP Reticle */}
+        {hud.ccipScreenPos && (
+          <div
+            className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
+            style={{
+              left: `${hud.ccipScreenPos.x}px`,
+              top: `${hud.ccipScreenPos.y}px`,
+            }}
+          >
+            {hud.weaponsJamTimer > 0 ? (
+              <div className="px-2 py-0.5 rounded bg-rose-950/92 border border-rose-500 font-mono text-[10px] font-bold text-rose-200 tracking-wider">
+                JAM {hud.weaponsJamTimer.toFixed(1)}s
+              </div>
+            ) : (
+              <div className="mt-10 flex items-center gap-1">
+                {Array.from({ length: hud.maxBombs }).map((_, idx) => {
+                  const loaded = idx < hud.bombsReady;
+                  return (
+                    <span
+                      key={idx}
+                      className={`w-2.5 h-1 rounded-full ${
+                        loaded
+                          ? hud.ccipLocked
+                            ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]'
+                            : 'bg-amber-300'
+                          : 'bg-white/20'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 3. Pre-Shot Friendly Fire / Weapons Jam Reticle Alert */}
+        {hud.holdFireScreenPos && hud.holdFireReason && (
+          <div
+            className="absolute -translate-x-1/2 -translate-y-full px-2.5 py-0.5 rounded bg-rose-950/92 border border-rose-500/80 font-mono text-[11px] font-bold tracking-wider text-rose-200 shadow-lg whitespace-nowrap"
+            style={{
+              left: `${hud.holdFireScreenPos.x}px`,
+              top: `${hud.holdFireScreenPos.y - 12}px`,
+            }}
+          >
+            {hud.holdFireReason}
+          </div>
+        )}
+
+        {/* 4. Off-Screen Edge Chevrons (Boss, Supply Drop, Flak Lock) */}
+        {hud.edgeChevrons.map((ch) => {
+          const style: React.CSSProperties =
+            ch.side === 'left'
+              ? { left: '12px', top: `${ch.posPct}%`, transform: 'translateY(-50%)' }
+              : ch.side === 'right'
+                ? { right: '12px', top: `${ch.posPct}%`, transform: 'translateY(-50%)' }
+                : { top: '94px', left: `${ch.posPct}%`, transform: 'translateX(-50%)' };
+          const tone =
+            ch.kind === 'boss'
+              ? 'bg-rose-950/92 border-rose-400 text-rose-200'
+              : ch.kind === 'supply_drop'
+                ? 'bg-emerald-950/92 border-emerald-400 text-emerald-200'
+                : 'bg-amber-950/92 border-amber-400 text-amber-200';
+          return (
+            <div
+              key={ch.id}
+              style={style}
+              className={`absolute px-2 py-1 rounded border font-mono text-[10px] font-bold tracking-wider flex items-center gap-1 shadow-lg ${tone}`}
+            >
+              {ch.kind === 'boss' ? (
+                <ShieldAlert className="w-3 h-3" />
+              ) : (
+                <Flame className="w-3 h-3" />
+              )}
+              <span>{ch.label}</span>
+            </div>
+          );
+        })}
+
+        {/* 5. Floating World-Space Multiplied Score Callouts */}
+        {hud.callouts.map((c) => (
+          <div
+            key={c.id}
+            className="absolute -translate-x-1/2 -translate-y-1/2 font-mono font-bold tabular-nums whitespace-nowrap drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+            style={{
+              left: `${c.screenX}px`,
+              top: `${c.screenY}px`,
+              color: c.color,
+              opacity: c.opacity,
+              fontSize: `${Math.round(13 * c.scale)}px`,
+            }}
+          >
+            {c.text}
+          </div>
+        ))}
       </div>
-    </header>
+    </>
   );
 }
