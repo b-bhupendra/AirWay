@@ -18,6 +18,7 @@ import type {
   GraphicsQuality,
   TouchControlsMode,
   TouchHandedness,
+  TouchScheme,
 } from '../game/types';
 
 interface PauseModalProps {
@@ -55,6 +56,11 @@ export function PauseModal({
     { value: 'auto', label: 'Auto' },
     { value: 'always', label: 'Always' },
     { value: 'off', label: 'Off' },
+  ];
+
+  const schemeOptions: Array<{ value: TouchScheme; label: string }> = [
+    { value: 'one_thumb', label: '1-Thumb' },
+    { value: 'two_thumb', label: '2-Thumb' },
   ];
 
   const handOptions: Array<{ value: TouchHandedness; label: string }> = [
@@ -274,8 +280,31 @@ export function PauseModal({
 
             <div className="flex items-center justify-between gap-3">
               <div>
+                <div className="font-semibold text-slate-100">Touch Style</div>
+                <div className="text-[11px] text-slate-400">One-thumb drag + auto-fire or dual stick</div>
+              </div>
+              <div className="inline-flex rounded-lg bg-[#090D13] border border-white/10 p-0.5">
+                {schemeOptions.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => onUpdateSettings({ touchScheme: opt.value })}
+                    className={`px-2.5 h-7 rounded-md font-semibold cursor-pointer ${
+                      settings.touchScheme === opt.value
+                        ? 'bg-amber-400 text-[#0B0F19]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
                 <div className="font-semibold text-slate-100">Touch Handedness</div>
-                <div className="text-[11px] text-slate-400">Swap flight stick & combat cluster</div>
+                <div className="text-[11px] text-slate-400">Swap flight stick &amp; combat cluster</div>
               </div>
               <div className="inline-flex rounded-lg bg-[#090D13] border border-white/10 p-0.5">
                 {handOptions.map((opt) => (
@@ -302,7 +331,7 @@ export function PauseModal({
             >
               <div className="text-left">
                 <div className="font-semibold text-slate-100">Reduced Camera Shake</div>
-                <div className="text-[11px] text-slate-400">Softens explosions & banking motion</div>
+                <div className="text-[11px] text-slate-400">Softens explosions &amp; banking motion</div>
               </div>
               <span
                 className={`font-mono text-[11px] font-bold ${
@@ -310,6 +339,42 @@ export function PauseModal({
                 }`}
               >
                 {settings.reducedMotion ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ reduceFlashes: !settings.reduceFlashes })}
+              className="flex items-center justify-between rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 px-3 py-2.5 cursor-pointer"
+            >
+              <div className="text-left">
+                <div className="font-semibold text-slate-100">Reduce Screen Flashes</div>
+                <div className="text-[11px] text-slate-400">Dims hit, Fever &amp; EMP brightness spikes</div>
+              </div>
+              <span
+                className={`font-mono text-[11px] font-bold ${
+                  settings.reduceFlashes ? 'text-emerald-400' : 'text-slate-400'
+                }`}
+              >
+                {settings.reduceFlashes ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ showSubtitles: !settings.showSubtitles })}
+              className="flex items-center justify-between rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 px-3 py-2.5 cursor-pointer"
+            >
+              <div className="text-left">
+                <div className="font-semibold text-slate-100">Audio Callout Subtitles</div>
+                <div className="text-[11px] text-slate-400">Show tactical warnings &amp; cues as captions</div>
+              </div>
+              <span
+                className={`font-mono text-[11px] font-bold ${
+                  settings.showSubtitles ? 'text-emerald-400' : 'text-slate-400'
+                }`}
+              >
+                {settings.showSubtitles ? 'ON' : 'OFF'}
               </span>
             </button>
 

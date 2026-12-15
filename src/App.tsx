@@ -4,7 +4,9 @@ import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/aut
 import { FileText, RotateCcw, Trophy } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BriefingScreen, HangarDrawerTab } from './components/BriefingScreen';
+import { BriefingScreen, HangarDrawerTab, HangarMode } from './components/BriefingScreen';
+import { CanyonStrikeBuyModal } from './components/CanyonStrikeBuyModal';
+import { CanyonStrikeHud } from './components/CanyonStrikeHud';
 import { DebriefScreen } from './components/DebriefScreen';
 import { PauseModal } from './components/PauseModal';
 import { TacticalHud } from './components/TacticalHud';
@@ -12,6 +14,14 @@ import { TouchControlsOverlay } from './components/TouchControlsOverlay';
 import { UpgradeDraftModal } from './components/UpgradeDraftModal';
 import { auth, googleProvider } from './firebase';
 import { SoundEngine } from './game/audio';
+import { loadCanyonStrikeMastery } from './game/canyonStrike/arenaConfig';
+import { CanyonStrike3DEngine } from './game/canyonStrike/CanyonStrike3DEngine';
+import {
+  CanyonStrikeHudSnapshot,
+  CanyonStrikeMastery,
+  RadioCommandId,
+  StrikeTeam,
+} from './game/canyonStrike/types';
 import { Warthog3DEngine } from './game/engine3d';
 import { startVerifiedSortieSession } from './game/goClient';
 import {
@@ -35,7 +45,9 @@ import {
 import {
   getHighScore,
   getMutedPreference,
+  loadDailyState,
   loadGameSettings,
+  recordDailyAttempt,
   saveGameSettings,
   saveMutedPreference,
 } from './game/storage';
@@ -44,10 +56,12 @@ import {
   CosmeticCoatingId,
   CosmeticPlumeId,
   CosmeticTrailId,
+  DailyState,
   GameMode,
   GameSettings,
   GameState,
   HudSnapshot,
+  OverdriveChoiceKind,
   ProgressionState,
   RunUpgradeId,
   RunUpgradeOption,
@@ -70,16 +84,23 @@ const INITIAL_HUD: HudSnapshot = {
   grazeCount: 0,
   combo: 0,
   comboTimer: 0,
+  comboInGraceTail: false,
   comboMultiplier: 1.0,
   comboTitle: '',
   nextComboThreshold: 5,
   comboProgressToNext: 0,
+  cannonHeat: 0,
+  cannonOverheated: false,
   canyonSkimActive: false,
   baseMultiplier: 1.0,
   flowCharge: 0,
   feverActive: false,
   feverRemaining: 0,
   feverDuration: 6.0,
+  overdriveChoiceActive: false,
+  overdriveChoiceTimer: 0,
+  activeOverdriveKind: null,
+  activeOverdriveTimer: 0,
   focusActive: false,
   weaponsJamTimer: 0,
   bombsReady: 3,
@@ -97,6 +118,7 @@ const INITIAL_HUD: HudSnapshot = {
   evadeProgress: 1,
   liveScore: 0,
   highScore: 0,
+  ghostPaceDelta: null,
   currentSector: 1,
   totalSectors: BATTLEFIELD_CONFIG.TOTAL_SECTORS,
   sectorProgress: 0,
@@ -133,6 +155,7 @@ const INITIAL_HUD: HudSnapshot = {
     bossMaxHp: 0,
   },
   sectorBanner: null,
+  subtitleCue: null,
   activeDirectives: [],
   gameMode: 'sortie',
   encounterPatternTitle: '',
@@ -140,6 +163,8 @@ const INITIAL_HUD: HudSnapshot = {
   overdriveTimer: 0,
   selectedUpgrades: [],
   perfTelemetry: null,
+  qualityAutoDowngraded: false,
+  isDailySortie: false,
 };
 
 export default function App() {
@@ -159,8 +184,9 @@ export default function App() {
   const [hangarInitialDrawer, setHangarInitialDrawer] = useState<HangarDrawerTab>(null);
   const [contextLost, setContextLost] = useState(false);
 
-  // Meta-Progression, 3-Slot Directives & Cosmetics State
+  // Meta-Progression, 3-Slot Directives, Cosmetics & Daily Sortie State
   const [progression, setProgression] = useState<ProgressionState>(() => loadLocalProgression());
+  const [dailyState, setDailyState] = useState<DailyState>(() => loadDailyState());
 
   // Firebase Auth & Global Leaderboard State
   const [user, setUser] = useState<User | null>(null);
@@ -176,7 +202,25 @@ export default function App() {
   const [submittingRank, setSubmittingRank] = useState(false);
   const [rankError, setRankError] = useState<string | null>(null);
 
+  // Canyon Strike 3v3 Tactical Mode State
+  const [hangarMode, setHangarMode] = useState<HangarMode>('sortie');
+  const [strikeActive, setStrikeActive] = useState(false);
+  const [strikePaused, setStrikePaused] = useState(false);
+  const [strikeTeam, setStrikeTeam] = useState<StrikeTeam>('attackers');
+  const [strikeRoomCode, setStrikeRoomCode] = useState('');
+  const [strikeHud, setStrikeHud] = useState<CanyonStrikeHudSnapshot | null>(null);
+  const [strikeBuyOpen, setStrikeBuyOpen] = useState(false);
+  const [strikeMastery, setStrikeMastery] = useState<CanyonStrikeMastery>(() =>
+    loadCanyonStrikeMastery()
+  );
+
   const webglMountRef = useRef<HTMLDivElement | null>(null);
+  const strikeMountRef = useRef<HTMLDivElement | null>(null);
+  const strikeEngineRef = useRef<CanyonStrike3DEngine | null>(null);
+  const strikeEventSourceRef = useRef<EventSource | null>(null);
+  const strikeClientIdRef = useRef<string>(
+    `pilot_${Math.random().toString(36).slice(2, 10)}`
+  );
   const soundRef = useRef<SoundEngine | null>(null);
   const engineRef = useRef<Warthog3DEngine | null>(null);
   const userRef = useRef<User | null>(null);
@@ -266,6 +310,7 @@ export default function App() {
       const next = { ...prev, ...patch };
       saveGameSettings(next);
       engineRef.current?.applySettings(next);
+      strikeEngineRef.current?.applySettings(next);
       return next;
     });
   }, []);
@@ -410,6 +455,9 @@ export default function App() {
           };
           setProgression(progResult.next);
           saveLocalProgression(progResult.next);
+          if (enriched.isDailySortie) {
+            setDailyState(recordDailyAttempt(enriched.finalScore));
+          }
           setUpgradeDraft(null);
           setDebrief(enriched);
           setHighScore(enriched.highScore);
@@ -482,14 +530,186 @@ export default function App() {
     setMuted((prev) => {
       const next = !prev;
       soundRef.current?.setMuted(next);
+      strikeEngineRef.current?.setMuted(next);
       saveMutedPreference(next);
       return next;
     });
   }, []);
 
+  const handleHangarModeChange = useCallback((next: HangarMode) => {
+    setHangarMode(next);
+    if (next === 'sortie' || next === 'endless') {
+      setGameMode(next);
+    }
+  }, []);
+
+  const disconnectStrikeRoom = useCallback((code: string) => {
+    if (strikeEventSourceRef.current) {
+      strikeEventSourceRef.current.close();
+      strikeEventSourceRef.current = null;
+    }
+    const clean = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    if (clean.length >= 4) {
+      void fetch('/api/strike/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'leave',
+          roomCode: clean,
+          clientId: strikeClientIdRef.current,
+        }),
+      }).catch(() => {});
+    }
+  }, []);
+
+  const handleExitCanyonStrike = useCallback(() => {
+    disconnectStrikeRoom(strikeRoomCode);
+    strikeEngineRef.current?.destroy();
+    strikeEngineRef.current = null;
+    setStrikeActive(false);
+    setStrikePaused(false);
+    setStrikeBuyOpen(false);
+    setStrikeHud(null);
+    setStrikeMastery(loadCanyonStrikeMastery());
+    setGameState('TITLE_MENU');
+  }, [disconnectStrikeRoom, strikeRoomCode]);
+
+  const handleStrikeRadioBroadcast = useCallback(
+    (cmd: RadioCommandId) => {
+      const clean = strikeRoomCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+      if (clean.length < 4) return;
+      void fetch('/api/strike/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'radio',
+          roomCode: clean,
+          clientId: strikeClientIdRef.current,
+          radioCommand: cmd,
+        }),
+      }).catch(() => {});
+    },
+    [strikeRoomCode]
+  );
+
+  // Mount & manage Canyon Strike 3v3 3D Engine + optional real-time SSE Squad Room
+  useEffect(() => {
+    if (!strikeActive || !strikeMountRef.current) return;
+
+    const engine = new CanyonStrike3DEngine(
+      strikeMountRef.current,
+      {
+        onHudUpdate: (snap) => {
+          setStrikeHud(snap);
+          if (snap.phase !== 'BUY') {
+            setStrikeBuyOpen(false);
+          }
+        },
+        onBuyToggle: () => {
+          setStrikeBuyOpen((prev) => {
+            if (strikeEngineRef.current?.director.phase !== 'BUY') return false;
+            return !prev;
+          });
+        },
+        onPauseToggle: () => {
+          setStrikeBuyOpen(false);
+          setStrikePaused((prev) => {
+            const next = !prev;
+            strikeEngineRef.current?.setPaused(next);
+            return next;
+          });
+        },
+        onRadioSent: (cmd) => {
+          handleStrikeRadioBroadcast(cmd);
+        },
+      },
+      callsignRef.current,
+      strikeTeam,
+      settingsRef.current
+    );
+    engine.setMuted(muted);
+    strikeEngineRef.current = engine;
+
+    const cleanCode = strikeRoomCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    if (cleanCode.length >= 4) {
+      let lastSeenEventId = 0;
+
+      void fetch('/api/strike/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'join',
+          roomCode: cleanCode,
+          clientId: strikeClientIdRef.current,
+          callsign: callsignRef.current,
+          preferredTeam: strikeTeam,
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.room && strikeEngineRef.current) {
+            const members = Array.isArray(data.room.members) ? data.room.members : [];
+            strikeEngineRef.current.setRoomInfo(cleanCode, Math.max(1, members.length));
+          }
+        })
+        .catch(() => {});
+
+      const es = new EventSource(`/api/strike/stream?room=${encodeURIComponent(cleanCode)}`);
+      strikeEventSourceRef.current = es;
+      es.onmessage = (ev) => {
+        try {
+          const snap = JSON.parse(ev.data) as {
+            roomCode?: string;
+            members?: Array<{ clientId: string; callsign: string; team: StrikeTeam }>;
+            events?: Array<{
+              id: number;
+              type: string;
+              sender: string;
+              team: StrikeTeam;
+              message: string;
+            }>;
+          };
+          if (Array.isArray(snap.members)) {
+            strikeEngineRef.current?.setRoomInfo(cleanCode, Math.max(1, snap.members.length));
+          }
+          if (Array.isArray(snap.events)) {
+            for (const item of snap.events) {
+              if (item.id <= lastSeenEventId) continue;
+              lastSeenEventId = item.id;
+              if (
+                item.sender !== callsignRef.current &&
+                (item.team === 'attackers' || item.team === 'defenders')
+              ) {
+                strikeEngineRef.current?.pushExternalRadio(item.sender, item.team, item.message);
+              }
+            }
+          }
+        } catch {
+          // ignore malformed SSE payloads
+        }
+      };
+    }
+
+    return () => {
+      disconnectStrikeRoom(cleanCode);
+      engine.destroy();
+      if (strikeEngineRef.current === engine) {
+        strikeEngineRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [strikeActive]);
+
   const prepareAndLaunch = useCallback(
-    (isInstantRelaunch: boolean) => {
+    (
+      isInstantRelaunch: boolean,
+      dailyOpts?: { isDaily: true; dailyDateKey: string; forcedSeed: number }
+    ) => {
       soundRef.current?.unlock();
+      const targetMode: GameMode = dailyOpts ? 'sortie' : gameMode;
+      if (dailyOpts && gameMode !== 'sortie') {
+        setGameMode('sortie');
+      }
       setUpgradeDraft(null);
       setDebrief(null);
       setShowFullDebrief(false);
@@ -499,8 +719,8 @@ export default function App() {
       setHangarInitialDrawer(null);
       setGameState('PLAYING');
 
-      const localFallbackSeed = Math.floor(Date.now() % 1000000) + 1;
-      const rival = computeNextRival(gameMode);
+      const localFallbackSeed = dailyOpts?.forcedSeed ?? Math.floor(Date.now() % 1000000) + 1;
+      const rival = computeNextRival(targetMode);
 
       const startEngineNow = (seed: number, token: string | null) => {
         const engine = ensureEngine();
@@ -517,16 +737,19 @@ export default function App() {
         if (isInstantRelaunch) {
           engine.instantRelaunch();
         } else {
-          engine.start(gameMode);
+          engine.start(targetMode, dailyOpts);
         }
       };
 
       // Launch immediately on next frame (0ms delay), then attach server token asynchronously if available
       requestAnimationFrame(() => {
         startEngineNow(localFallbackSeed, null);
-        void startVerifiedSortieSession(gameMode).then((session) => {
+        void startVerifiedSortieSession(targetMode).then((session) => {
           if (session && engineRef.current) {
-            engineRef.current.setSortieSession(session.sortieSeed, session.sortieToken);
+            engineRef.current.setSortieSession(
+              dailyOpts ? dailyOpts.forcedSeed : session.sortieSeed,
+              session.sortieToken
+            );
           }
         });
       });
@@ -534,8 +757,31 @@ export default function App() {
     [computeNextRival, ensureEngine, gameMode]
   );
 
-  const handleLaunchSortie = useCallback(() => prepareAndLaunch(false), [prepareAndLaunch]);
+  const handleLaunchSortie = useCallback(() => {
+    if (hangarMode === 'canyon_strike') {
+      soundRef.current?.unlock();
+      setStrikePaused(false);
+      setStrikeBuyOpen(false);
+      setStrikeActive(true);
+      return;
+    }
+    prepareAndLaunch(false);
+  }, [hangarMode, prepareAndLaunch]);
+  const handleLaunchDaily = useCallback(() => {
+    const freshDaily = loadDailyState();
+    setDailyState(freshDaily);
+    if (freshDaily.attemptsUsed >= freshDaily.maxAttempts) return;
+    prepareAndLaunch(false, {
+      isDaily: true,
+      dailyDateKey: freshDaily.dateKey,
+      forcedSeed: freshDaily.seed,
+    });
+  }, [prepareAndLaunch]);
   const handleInstantRelaunch = useCallback(() => prepareAndLaunch(true), [prepareAndLaunch]);
+
+  const handleChooseOverdrive = useCallback((kind: OverdriveChoiceKind) => {
+    engineRef.current?.chooseOverdrive(kind);
+  }, []);
 
   const handleSelectUpgrade = useCallback((id: RunUpgradeId) => {
     engineRef.current?.applySelectedUpgrade(id);
@@ -587,8 +833,9 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [gameState, handlePause]);
 
-  // Global keyboard shortcuts: Pause (Esc/P) + Instant 0-Second Spacebar Re-Launch!
+  // Global keyboard shortcuts: Pause (Esc/P), Overdrive Choice (1/2/3), & Instant Spacebar Re-Launch!
   useEffect(() => {
+    if (strikeActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (gameState === 'PLAYING') {
@@ -598,6 +845,17 @@ export default function App() {
           e.preventDefault();
           handleResume();
         }
+      } else if (gameState === 'PLAYING' && hud.overdriveChoiceActive) {
+        if (e.code === 'Digit1') {
+          e.preventDefault();
+          handleChooseOverdrive('rapid');
+        } else if (e.code === 'Digit2') {
+          e.preventDefault();
+          handleChooseOverdrive('salvo');
+        } else if (e.code === 'Digit3') {
+          e.preventDefault();
+          handleChooseOverdrive('shield');
+        }
       } else if (e.code === 'Space' && gameState === 'GAME_OVER' && !showFullDebrief) {
         e.preventDefault();
         handleInstantRelaunch();
@@ -605,21 +863,35 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gameState, handleInstantRelaunch, handlePause, handleResume, showFullDebrief]);
+  }, [
+    gameState,
+    handleChooseOverdrive,
+    handleInstantRelaunch,
+    handlePause,
+    handleResume,
+    hud.overdriveChoiceActive,
+    showFullDebrief,
+    strikeActive,
+  ]);
 
   const showTouchControls =
+    !strikeActive &&
     gameState === 'PLAYING' &&
     (settings.touchControlsMode === 'always' ||
       (settings.touchControlsMode === 'auto' && isTouchDevice));
 
-  const isArenaVisible = gameState !== 'TITLE_MENU';
+  const isArenaVisible = !strikeActive && gameState !== 'TITLE_MENU';
 
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen w-full bg-[#14191F] text-slate-100 overflow-hidden">
-        {gameState === 'TITLE_MENU' && (
+        {!strikeActive && gameState === 'TITLE_MENU' && (
           <BriefingScreen
             mode={gameMode}
+            activeHangarMode={hangarMode}
+            strikeTeam={strikeTeam}
+            strikeRoomCode={strikeRoomCode}
+            strikeMastery={strikeMastery}
             highScore={highScore}
             muted={muted}
             settings={settings}
@@ -627,15 +899,19 @@ export default function App() {
             callsign={callsign}
             profile={profile}
             progression={progression}
+            dailyState={dailyState}
             initialDrawer={hangarInitialDrawer}
             leaderboard={leaderboard}
             leaderboardLoading={leaderboardLoading}
             leaderboardError={leaderboardError}
             signingIn={signingIn}
-            onModeChange={setGameMode}
+            onHangarModeChange={handleHangarModeChange}
+            onStrikeTeamChange={setStrikeTeam}
+            onStrikeRoomCodeChange={setStrikeRoomCode}
             onToggleMute={handleToggleMute}
             onUpdateSettings={handleUpdateSettings}
             onLaunch={handleLaunchSortie}
+            onLaunchDaily={handleLaunchDaily}
             onEquipCoating={handleEquipCoating}
             onEquipPlume={handleEquipPlume}
             onEquipTrail={handleEquipTrail}
@@ -644,6 +920,82 @@ export default function App() {
             onRefreshLeaderboard={() => void refreshLeaderboard(gameMode)}
             onSaveCallsign={handleSaveCallsign}
           />
+        )}
+
+        {/* Canyon Strike 3v3 Round-Based Tactical CAS Viewport */}
+        {strikeActive && (
+          <div className="relative h-screen w-screen overflow-hidden bg-[#D9B97D]">
+            <div
+              ref={strikeMountRef}
+              className="absolute inset-0 w-full h-full"
+              aria-label="Canyon Strike 3v3 Desert Basin 3D tactical arena"
+            />
+            {strikeHud && (
+              <CanyonStrikeHud
+                hud={strikeHud}
+                muted={muted}
+                onToggleMute={handleToggleMute}
+                onTogglePause={() => {
+                  setStrikeBuyOpen(false);
+                  setStrikePaused((prev) => {
+                    const next = !prev;
+                    strikeEngineRef.current?.setPaused(next);
+                    return next;
+                  });
+                }}
+                onOpenBuyMenu={() => {
+                  if (strikeHud.buyMenuAvailable) setStrikeBuyOpen(true);
+                }}
+                onAssumeWingman={() => strikeEngineRef.current?.assumeWingmanControl()}
+                onSendRadio={(cmd) => strikeEngineRef.current?.sendRadioCommand(cmd)}
+                onDeployChaff={() => strikeEngineRef.current?.deployChaff()}
+                onDeployEmp={() => strikeEngineRef.current?.deployEmp()}
+                onDeployNapalm={() => strikeEngineRef.current?.deployNapalm()}
+                onTriggerRoll={() => strikeEngineRef.current?.triggerRoll()}
+                onRematch={() => {
+                  setStrikePaused(false);
+                  setStrikeBuyOpen(false);
+                  strikeEngineRef.current?.startNewMatch(callsignRef.current, strikeTeam);
+                }}
+                onReturnHangar={handleExitCanyonStrike}
+              />
+            )}
+            {strikeBuyOpen && strikeHud && strikeHud.buyMenuAvailable && (
+              <CanyonStrikeBuyModal
+                hud={strikeHud}
+                onBuyWeapon={(id) => strikeEngineRef.current?.buyWeapon(id)}
+                onBuyUtility={(id) => strikeEngineRef.current?.buyUtility(id)}
+                onBuyKit={(id) => strikeEngineRef.current?.buyKit(id)}
+                onDropPayload={() => strikeEngineRef.current?.dropPayload()}
+                onReady={() => {
+                  strikeEngineRef.current?.readyBuyPhase();
+                  setStrikeBuyOpen(false);
+                }}
+                onClose={() => setStrikeBuyOpen(false)}
+              />
+            )}
+            <AnimatePresence>
+              {strikePaused && (
+                <PauseModal
+                  key="strike-pause-modal"
+                  muted={muted}
+                  settings={settings}
+                  onUpdateSettings={handleUpdateSettings}
+                  onResume={() => {
+                    setStrikePaused(false);
+                    strikeEngineRef.current?.setPaused(false);
+                  }}
+                  onRestart={() => {
+                    setStrikePaused(false);
+                    setStrikeBuyOpen(false);
+                    strikeEngineRef.current?.startNewMatch(callsignRef.current, strikeTeam);
+                  }}
+                  onToggleMute={handleToggleMute}
+                  onReturnToMenu={handleExitCanyonStrike}
+                />
+              )}
+            </AnimatePresence>
+          </div>
         )}
 
         {/* Full-bleed 2.5D Three.js Battlefield Viewport */}
@@ -662,10 +1014,12 @@ export default function App() {
                 hud={hud}
                 muted={muted}
                 showPerfOverlay={settings.showPerfOverlay}
+                showSubtitles={settings.showSubtitles}
                 onToggleMute={handleToggleMute}
                 onPause={handlePause}
                 onTriggerEmp={() => engineRef.current?.triggerFlowPulse()}
                 onDropBomb={() => engineRef.current?.dropBomb()}
+                onChooseOverdrive={handleChooseOverdrive}
               />
             )}
 
@@ -673,6 +1027,7 @@ export default function App() {
             {showTouchControls && (
               <TouchControlsOverlay
                 hud={hud}
+                scheme={settings.touchScheme}
                 handedness={settings.touchHandedness}
                 onMoveVector={(vx, vz, active) =>
                   engineRef.current?.setTouchMoveVector(vx, vz, active)
@@ -684,8 +1039,8 @@ export default function App() {
               />
             )}
 
-            {/* Peripheral flight vignettes (Dive Boost Skim, Precision Focus, Akatsuki Fever, Damage) */}
-            {gameState === 'PLAYING' && hud.feverActive && (
+            {/* Peripheral flight vignettes (honors reduceFlashes accessibility toggle) */}
+            {gameState === 'PLAYING' && hud.feverActive && !settings.reduceFlashes && (
               <div
                 className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-300"
                 style={{
@@ -694,7 +1049,7 @@ export default function App() {
                 }}
               />
             )}
-            {gameState === 'PLAYING' && !hud.feverActive && hud.throttleMode === 'BOOST' && (
+            {gameState === 'PLAYING' && !hud.feverActive && hud.throttleMode === 'BOOST' && !settings.reduceFlashes && (
               <div
                 className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-200"
                 style={{
@@ -717,7 +1072,7 @@ export default function App() {
                 className="pointer-events-none absolute inset-0 z-10"
                 style={{
                   background: `radial-gradient(circle at center, rgba(220,38,38,0) 48%, rgba(220,38,38,${(
-                    hud.friendlyFireFlash * 0.42
+                    hud.friendlyFireFlash * (settings.reduceFlashes ? 0.16 : 0.42)
                   ).toFixed(3)}) 100%)`,
                 }}
               />
@@ -796,6 +1151,7 @@ export default function App() {
               <div className="w-full max-w-md rounded-2xl bg-[#101622] border border-white/15 p-6 flex flex-col items-center text-center gap-4 shadow-[0_24px_80px_rgba(0,0,0,0.75)]">
                 <span className="font-mono text-[11px] uppercase tracking-widest text-rose-400 font-bold">
                   Warthog Down · Sector {debrief.sectorsCleared}
+                  {debrief.deathCause ? ` · ${debrief.deathCause}` : ''}
                 </span>
                 <div className="flex flex-col items-center">
                   <span className="font-mono tabular-nums text-4xl font-bold text-amber-400">

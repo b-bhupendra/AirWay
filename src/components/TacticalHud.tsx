@@ -13,16 +13,18 @@ import {
   Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { HudSnapshot } from '../game/types';
+import { HudSnapshot, OverdriveChoiceKind } from '../game/types';
 
 interface TacticalHudProps {
   hud: HudSnapshot;
   muted: boolean;
   showPerfOverlay?: boolean;
+  showSubtitles?: boolean;
   onToggleMute: () => void;
   onPause: () => void;
   onTriggerEmp: () => void;
   onDropBomb: () => void;
+  onChooseOverdrive?: (kind: OverdriveChoiceKind) => void;
 }
 
 function mutationLabel(kind: HudSnapshot['weaponMutation']): string {
@@ -36,10 +38,12 @@ export function TacticalHud({
   hud,
   muted,
   showPerfOverlay = false,
+  showSubtitles = false,
   onToggleMute,
   onPause,
   onTriggerEmp,
   onDropBomb,
+  onChooseOverdrive,
 }: TacticalHudProps) {
   const hullPct = Math.max(0, Math.min(1, hud.aircraftHp / Math.max(1, hud.aircraftMaxHp)));
   const flowPct = Math.max(0, Math.min(1, hud.flowCharge / 100));
@@ -68,11 +72,22 @@ export function TacticalHud({
           <div className="rounded-xl bg-[#0B1017]/88 border border-white/12 px-3 sm:px-3.5 py-2 shadow-lg">
             <div className="flex items-baseline justify-between gap-2 sm:gap-3">
               <span className="font-mono text-[10px] uppercase tracking-widest text-slate-400">
-                Score
+                {hud.isDailySortie ? 'Daily Score' : 'Score'}
               </span>
-              <span className="font-mono text-[10px] text-slate-400">
-                Base x{hud.baseMultiplier.toFixed(1)}
-              </span>
+              {hud.ghostPaceDelta !== null ? (
+                <span
+                  className={`font-mono text-[10px] font-bold ${
+                    hud.ghostPaceDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {hud.ghostPaceDelta >= 0 ? '+' : ''}
+                  {hud.ghostPaceDelta.toLocaleString()} PB
+                </span>
+              ) : (
+                <span className="font-mono text-[10px] text-slate-400">
+                  Base x{hud.baseMultiplier.toFixed(1)}
+                </span>
+              )}
             </div>
             <div className="flex items-baseline gap-1.5 sm:gap-2">
               <span className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-amber-400 leading-none">
@@ -102,18 +117,57 @@ export function TacticalHud({
                 </>
               )}
             </div>
+            {/* Compact GAU-8 Barrel Heat Gauge */}
+            <div className="mt-1.5 flex items-center gap-2">
+              <span
+                className={`font-mono text-[9px] uppercase tracking-wider shrink-0 ${
+                  hud.cannonOverheated
+                    ? 'text-rose-400 font-bold animate-pulse'
+                    : hud.cannonHeat >= 75
+                      ? 'text-orange-300'
+                      : 'text-slate-400'
+                }`}
+              >
+                {hud.cannonOverheated ? 'OVERHEAT' : 'GAU-8'}
+              </span>
+              <div className="flex-1 h-1.5 bg-slate-900 rounded-full overflow-hidden">
+                <div
+                  className={`h-full transition-[width] duration-75 ${
+                    hud.cannonOverheated
+                      ? 'bg-rose-500'
+                      : hud.cannonHeat >= 75
+                        ? 'bg-orange-400'
+                        : 'bg-amber-400/85'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(0, hud.cannonHeat))}%` }}
+                />
+              </div>
+            </div>
           </div>
 
-          {/* Active Aegis Shield / Overdrive Pickups */}
-          {(hud.shieldTimer > 0 || hud.overdriveTimer > 0) && (
+          {/* Active Aegis Shield / Overdrive Pickups & Overdrive Specialization */}
+          {(hud.shieldTimer > 0 || hud.overdriveTimer > 0 || (hud.activeOverdriveKind && hud.activeOverdriveTimer > 0)) && (
             <div className="flex flex-wrap gap-1.5">
-              {hud.shieldTimer > 0 && (
+              {hud.activeOverdriveKind && hud.activeOverdriveTimer > 0 && (
+                <div className="rounded-lg bg-fuchsia-950/92 border border-fuchsia-400/70 px-2.5 py-1 inline-flex items-center gap-1.5 font-mono text-[10px] font-bold text-fuchsia-200 shadow">
+                  <Sparkles className="w-3 h-3 text-fuchsia-300" />
+                  <span>
+                    {hud.activeOverdriveKind === 'rapid'
+                      ? 'RAPID 2X'
+                      : hud.activeOverdriveKind === 'salvo'
+                        ? 'SALVO ∞'
+                        : 'AEGIS MAX'}{' '}
+                    {hud.activeOverdriveTimer.toFixed(1)}s
+                  </span>
+                </div>
+              )}
+              {hud.shieldTimer > 0 && hud.activeOverdriveKind !== 'shield' && (
                 <div className="rounded-lg bg-cyan-950/92 border border-cyan-400/65 px-2.5 py-1 inline-flex items-center gap-1.5 font-mono text-[10px] font-bold text-cyan-200 shadow">
                   <Shield className="w-3 h-3 text-cyan-300" />
                   <span>AEGIS {hud.shieldTimer.toFixed(1)}s</span>
                 </div>
               )}
-              {hud.overdriveTimer > 0 && (
+              {hud.overdriveTimer > 0 && hud.activeOverdriveKind !== 'rapid' && (
                 <div className="rounded-lg bg-rose-950/92 border border-rose-400/65 px-2.5 py-1 inline-flex items-center gap-1.5 font-mono text-[10px] font-bold text-rose-200 shadow">
                   <Zap className="w-3 h-3 text-rose-300" />
                   <span>OVERDRIVE {hud.overdriveTimer.toFixed(1)}s</span>
@@ -267,22 +321,30 @@ export function TacticalHud({
         <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            disabled={hud.bombsReady <= 0 || hud.weaponsJamTimer > 0}
+            disabled={
+              (hud.bombsReady <= 0 &&
+                !(hud.activeOverdriveKind === 'salvo' && hud.activeOverdriveTimer > 0)) ||
+              hud.weaponsJamTimer > 0
+            }
             onClick={onDropBomb}
             title="Drop Mk-82 Bomb (F / Right-Click)"
             className={`h-9 px-3 rounded-lg border font-mono text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
               hud.weaponsJamTimer > 0
                 ? 'bg-rose-950/90 border-rose-500/60 text-rose-300 cursor-not-allowed'
-                : hud.bombsReady > 0
-                  ? hud.ccipLocked
-                    ? 'bg-emerald-500 border-emerald-300 text-[#0B1017]'
-                    : 'bg-[#0B1017]/88 border-amber-400/50 text-amber-300 hover:bg-amber-500/20'
-                  : 'bg-[#0B1017]/75 border-white/10 text-slate-500 cursor-not-allowed'
+                : hud.activeOverdriveKind === 'salvo' && hud.activeOverdriveTimer > 0
+                  ? 'bg-emerald-500 border-emerald-200 text-[#0B1017]'
+                  : hud.bombsReady > 0
+                    ? hud.ccipLocked
+                      ? 'bg-emerald-500 border-emerald-300 text-[#0B1017]'
+                      : 'bg-[#0B1017]/88 border-amber-400/50 text-amber-300 hover:bg-amber-500/20'
+                    : 'bg-[#0B1017]/75 border-white/10 text-slate-500 cursor-not-allowed'
             }`}
           >
             {hud.weaponsJamTimer > 0
               ? `JAM ${hud.weaponsJamTimer.toFixed(1)}s`
-              : `MK-82 (${hud.bombsReady}/${hud.maxBombs})`}
+              : hud.activeOverdriveKind === 'salvo' && hud.activeOverdriveTimer > 0
+                ? 'SALVO ∞'
+                : `MK-82 (${hud.bombsReady}/${hud.maxBombs})`}
           </button>
 
           <button
@@ -384,13 +446,17 @@ export function TacticalHud({
                 </div>
                 <div className="w-20 h-1 bg-slate-950/90 rounded-full overflow-hidden mt-0.5">
                   <div
-                    className="h-full bg-amber-400 transition-[width] duration-75"
-                    style={{ width: `${Math.round(hud.comboTimer * 100)}%` }}
+                    className={`h-full transition-[width] duration-75 ${
+                      hud.comboInGraceTail ? 'bg-rose-400 animate-pulse' : 'bg-amber-400'
+                    }`}
+                    style={{
+                      width: `${hud.comboInGraceTail ? 100 : Math.round(hud.comboTimer * 100)}%`,
+                    }}
                   />
                 </div>
                 {hud.nextComboThreshold && (
                   <span className="font-mono text-[9px] text-slate-300/90 drop-shadow mt-0.5">
-                    Next x{hud.nextComboThreshold}
+                    {hud.comboInGraceTail ? 'KEEP CHAINING!' : `Next x${hud.nextComboThreshold}`}
                   </span>
                 )}
               </div>
@@ -508,7 +574,82 @@ export function TacticalHud({
             </div>
           </div>
         )}
+
+        {/* 7. Optional Audio Callout Subtitle Bar (Accessibility) */}
+        <AnimatePresence>
+          {showSubtitles && hud.subtitleCue && (
+            <motion.div
+              key={hud.subtitleCue}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 4 }}
+              className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-20 px-4 py-1.5 rounded-lg bg-[#090D14]/92 border border-white/18 font-mono text-xs font-semibold text-amber-200 tracking-wide shadow-xl whitespace-nowrap max-w-[92vw] truncate"
+            >
+              {hud.subtitleCue}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
+
+      {/* 8. In-Flight 3-Way Overdrive Specialization Choice (1.25s slow-mo) */}
+      <AnimatePresence>
+        {hud.overdriveChoiceActive && onChooseOverdrive && (
+          <motion.div
+            initial={{ opacity: 0, y: -12, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.95 }}
+            className="fixed top-24 left-1/2 -translate-x-1/2 z-30 w-[92vw] max-w-lg rounded-2xl bg-[#0D1320]/95 border border-purple-400/75 p-3.5 shadow-[0_18px_50px_rgba(147,51,234,0.45)]"
+          >
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-purple-300 inline-flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" />
+                Overdrive Ready — Choose Specialization
+              </span>
+              <span className="font-mono text-[11px] text-amber-300 font-bold">
+                {Math.max(0, hud.overdriveChoiceTimer).toFixed(1)}s
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => onChooseOverdrive('rapid')}
+                className="rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/70 px-2.5 py-2 text-left cursor-pointer transition-colors"
+              >
+                <div className="font-mono text-xs font-bold text-amber-300">[1] RAPID</div>
+                <div className="text-[10px] text-slate-200 leading-tight mt-0.5">
+                  2x cannon fire &amp; zero heat (8s)
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChooseOverdrive('salvo')}
+                className="rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 px-2.5 py-2 text-left cursor-pointer transition-colors"
+              >
+                <div className="font-mono text-xs font-bold text-emerald-300">[2] SALVO</div>
+                <div className="text-[10px] text-slate-200 leading-tight mt-0.5">
+                  Unlimited instant Mk-82s (8s)
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChooseOverdrive('shield')}
+                className="rounded-xl bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/70 px-2.5 py-2 text-left cursor-pointer transition-colors"
+              >
+                <div className="font-mono text-xs font-bold text-cyan-300">[3] SHIELD</div>
+                <div className="text-[10px] text-slate-200 leading-tight mt-0.5">
+                  Flak-immune Aegis barrier (10s)
+                </div>
+              </button>
+            </div>
+            <div className="mt-2.5 w-full h-1 bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-purple-400 to-amber-300 transition-[width] duration-75"
+                style={{ width: `${Math.min(100, Math.max(0, (hud.overdriveChoiceTimer / 1.25) * 100))}%` }}
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </>
   );
 }

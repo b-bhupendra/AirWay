@@ -45,6 +45,9 @@ export interface SectorEncounterPlan {
   sectorIndex: number;
   pattern: EncounterPatternKind;
   patternTitle: string;
+  threatBudget: number;
+  threatSpent: number;
+  layoutHash: string;
   isBossSector: boolean;
   bossName: string | null;
   squads: SquadSpawnPlan[];
@@ -64,27 +67,39 @@ const PATTERN_TITLES: Record<EncounterPatternKind, string> = {
   sector_boss: 'Command Fortress Boss',
 };
 
-const PATTERN_ROTATION: readonly EncounterPatternKind[] = [
+const PATTERN_POOL: readonly EncounterPatternKind[] = [
   'infantry_advance',
   'armour_column',
   'flak_corridor',
   'crossfire',
   'command_encounter',
-  'armour_column',
   'elite_assault',
-  'sector_boss',
 ];
 
+const THREAT_COST = {
+  rifle: 1,
+  scout: 1,
+  flanker: 2,
+  heavy: 3,
+  armour_hunter: 5,
+  anti_air: 6,
+  heavy_tank: 7,
+  radar_bunker: 6,
+  flak_bunker: 8,
+  command_bunker: 12,
+} as const;
+
 /**
- * Data-Driven Seeded Encounter Director
- * Chooses deterministic encounter patterns, squad formations, and distinct enemy roles
- * without creating any Three.js meshes or depending on React.
+ * Data-Driven Seeded Encounter Director with Explicit Threat Budget
+ * Spends a per-sector threat budget on enemy roles rather than inflating raw counts,
+ * enforces no consecutive duplicate patterns, and produces a deterministic layoutHash.
  */
 export class EncounterDirector {
   private readonly baseSeed: number;
   private readonly playLimitX: number;
   private readonly sectorLength: number;
   private nextSquadId = 1;
+  private lastPattern: EncounterPatternKind | null = null;
 
   constructor(baseSeed: number, playLimitX: number, sectorLength: number) {
     this.baseSeed = baseSeed;
@@ -102,21 +117,107 @@ export class EncounterDirector {
     const sectorSouthZ = -(sectorIndex - 1) * this.sectorLength - 10;
     const bossSector = this.isBossSector(sectorIndex, mode);
 
-    const pattern: EncounterPatternKind = bossSector
-      ? 'sector_boss'
-      : mode === 'sortie'
-        ? PATTERN_ROTATION[(sectorIndex - 1) % PATTERN_ROTATION.length]
-        : PATTERN_ROTATION[(sectorIndex - 1) % (PATTERN_ROTATION.length - 1)];
+    let pattern: EncounterPatternKind;
+    if (bossSector) {
+      pattern = 'sector_boss';
+    } else if (sectorIndex === 1) {
+      pattern = 'infantry_advance';
+    } else {
+      const candidates = PATTERN_POOL.filter(
+        (p) => p !== this.lastPattern && (sectorIndex >= 3 || p !== 'elite_assault')
+      );
+      pattern = candidates[Math.floor(rng.next() * candidates.length)] ?? 'armour_column';
+    }
+    this.lastPattern = pattern;
+
+    // Threat budget scales smoothly with sector index; composition upgrades instead of pure count spam
+    const threatBudget = Math.min(130, 34 + sectorIndex * 9 + (mode === 'endless' ? 6 : 0));
+    let remainingBudget = threatBudget;
 
     const squads: SquadSpawnPlan[] = [];
     const tanks: TankSpawnPlan[] = [];
     const bunkers: BunkerSpawnPlan[] = [];
     const fuelClusters: FuelDepotClusterPlan[] = [];
 
-    // 1. Enemy Squads with Formation & Distinct Roles (rifle, heavy, scout, flanker)
+    // 1. Fortified Bunkers (Primary Command Bunker first, then Flak / Radar within budget)
+    const desiredBunkers = bossSector
+      ? 2
+      : pattern === 'flak_corridor'
+        ? 3
+        : Math.min(3, 1 + Math.floor((sectorIndex + 1) / 3));
+
+    for (let b = 0; b < desiredBunkers; b++) {
+      const role: BunkerRole =
+        b === 0 && !bossSector ? 'command' : b === 2 ? 'radar' : 'flak';
+      const cost =
+        role === 'command'
+          ? THREAT_COST.command_bunker
+          : role === 'radar'
+            ? THREAT_COST.radar_bunker
+            : THREAT_COST.flak_bunker;
+      if (b > 0 && remainingBudget < cost + 12) break;
+      remainingBudget = Math.max(0, remainingBudget - cost);
+
+      const bx =
+        b === 0
+          ? rng.range(-9, 9)
+          : b % 2 === 1
+            ? rng.range(-this.playLimitX + 6, -8)
+            : rng.range(8, this.playLimitX - 6);
+      const bz =
+        b === 0
+          ? sectorSouthZ - this.sectorLength * 0.72
+          : sectorSouthZ - this.sectorLength * (0.34 + b * 0.18);
+      const baseHp = role === 'command' ? 30 + sectorIndex * 3 : 22 + sectorIndex * 2;
+      bunkers.push({ x: bx, z: bz, role, hp: baseHp });
+    }
+
+    // 2. Tanks with Role Variety purchased from remaining threat budget
+    const maxTanks =
+      pattern === 'armour_column' ? 6 : pattern === 'elite_assault' ? 5 : 4;
+    for (let t = 0; t < maxTanks; t++) {
+      const isElite =
+        pattern === 'elite_assault' ||
+        (mode === 'endless' && sectorIndex >= 3 && t === 0) ||
+        (sectorIndex >= 5 && t === 0);
+      const role: TankRole = isElite
+        ? 'heavy'
+        : t % 2 === 0
+          ? 'anti_air'
+          : 'armour_hunter';
+      const cost =
+        role === 'heavy'
+          ? THREAT_COST.heavy_tank
+          : role === 'anti_air'
+            ? THREAT_COST.anti_air
+            : THREAT_COST.armour_hunter;
+      if (t >= 2 && remainingBudget < cost + 8) break;
+      remainingBudget = Math.max(0, remainingBudget - cost);
+
+      const tx =
+        pattern === 'armour_column'
+          ? rng.range(-9, 9) + (t % 2 === 0 ? -5 : 5)
+          : -this.playLimitX +
+            6 +
+            ((t + 0.5) / maxTanks) * (this.playLimitX * 2 - 12) +
+            rng.range(-3, 3);
+      const tz = sectorSouthZ - 16 - ((t + 0.5) / maxTanks) * (this.sectorLength - 24);
+
+      tanks.push({
+        x: Math.max(-this.playLimitX + 4, Math.min(this.playLimitX - 4, tx)),
+        z: tz,
+        role,
+        elite: isElite,
+        patrolDir: t % 2 === 0 ? 1 : -1,
+        patrolSpeed: role === 'heavy' ? 1.45 : role === 'anti_air' ? 2.1 : 2.55,
+      });
+    }
+
+    // 3. Enemy Infantry Squads spending the rest of the threat budget (capped at 36)
     const squadCount = pattern === 'infantry_advance' || pattern === 'crossfire' ? 3 : 2;
-    const totalEnemies = Math.min(38, 16 + sectorIndex * 2 + (pattern === 'infantry_advance' ? 6 : 0));
-    const perSquad = Math.max(5, Math.floor(totalEnemies / squadCount));
+    const minEnemies = 12;
+    const maxEnemies = Math.min(36, Math.max(minEnemies, remainingBudget + 10));
+    const perSquad = Math.max(4, Math.floor(maxEnemies / squadCount));
 
     for (let s = 0; s < squadCount; s++) {
       let cx: number;
@@ -135,12 +236,21 @@ export class EncounterDirector {
         const angle = (i / perSquad) * Math.PI * 2 + rng.range(-0.25, 0.25);
         const rad = 1.6 + Math.sqrt((i + 1) / perSquad) * 4.4;
         let role: SoldierRole = 'rifle';
-        if (i === 0 && sectorIndex >= 2) {
+        if (i === 0 && sectorIndex >= 2 && remainingBudget >= THREAT_COST.heavy) {
           role = 'heavy';
-        } else if (pattern === 'crossfire' && i < 3) {
+          remainingBudget -= THREAT_COST.heavy;
+        } else if (
+          (pattern === 'crossfire' || sectorIndex >= 4) &&
+          i < 3 &&
+          remainingBudget >= THREAT_COST.flanker
+        ) {
           role = 'flanker';
+          remainingBudget -= THREAT_COST.flanker;
         } else if (i % 4 === 1) {
           role = 'scout';
+          remainingBudget = Math.max(0, remainingBudget - THREAT_COST.scout);
+        } else {
+          remainingBudget = Math.max(0, remainingBudget - THREAT_COST.rifle);
         }
         members.push({
           offsetX: Math.cos(angle) * rad,
@@ -159,7 +269,7 @@ export class EncounterDirector {
       });
     }
 
-    // 2. Allied Escort Squads (bounded, clear lanes)
+    // 4. Allied Escort Squads
     const allySquadCount = 2;
     const allyPerSquad = sectorIndex <= 2 ? 5 : 4;
     for (let a = 0; a < allySquadCount; a++) {
@@ -185,65 +295,7 @@ export class EncounterDirector {
       });
     }
 
-    // 3. Tanks with Role Variety (anti_air, armour_hunter, heavy)
-    const tankCount =
-      pattern === 'armour_column'
-        ? Math.min(6, 3 + Math.floor(sectorIndex / 2))
-        : pattern === 'elite_assault'
-          ? 4
-          : Math.min(5, 2 + Math.floor(sectorIndex / 3));
-
-    for (let t = 0; t < tankCount; t++) {
-      const tx =
-        pattern === 'armour_column'
-          ? rng.range(-9, 9) + (t % 2 === 0 ? -5 : 5)
-          : -this.playLimitX + 6 + ((t + 0.5) / tankCount) * (this.playLimitX * 2 - 12) + rng.range(-3, 3);
-      const tz = sectorSouthZ - 16 - ((t + 0.5) / tankCount) * (this.sectorLength - 24);
-      const isElite =
-        pattern === 'elite_assault' ||
-        (mode === 'endless' && sectorIndex >= 3 && t === 0) ||
-        (sectorIndex >= 5 && t === 0);
-      const role: TankRole = isElite
-        ? 'heavy'
-        : t % 2 === 0
-          ? 'anti_air'
-          : 'armour_hunter';
-
-      tanks.push({
-        x: Math.max(-this.playLimitX + 4, Math.min(this.playLimitX - 4, tx)),
-        z: tz,
-        role,
-        elite: isElite,
-        patrolDir: t % 2 === 0 ? 1 : -1,
-        patrolSpeed: role === 'heavy' ? 1.45 : role === 'anti_air' ? 2.1 : 2.55,
-      });
-    }
-
-    // 4. Fortified Bunkers with Distinct Roles (command, flak, radar)
-    const bunkerCount = bossSector
-      ? 2
-      : pattern === 'flak_corridor'
-        ? 3
-        : Math.min(3, 1 + Math.floor((sectorIndex + 1) / 3));
-
-    for (let b = 0; b < bunkerCount; b++) {
-      const bx =
-        b === 0
-          ? rng.range(-9, 9)
-          : b % 2 === 1
-            ? rng.range(-this.playLimitX + 6, -8)
-            : rng.range(8, this.playLimitX - 6);
-      const bz =
-        b === 0
-          ? sectorSouthZ - this.sectorLength * 0.72
-          : sectorSouthZ - this.sectorLength * (0.34 + b * 0.18);
-      const role: BunkerRole =
-        b === 0 && !bossSector ? 'command' : b === 2 ? 'radar' : 'flak';
-      const baseHp = role === 'command' ? 30 + sectorIndex * 3 : 22 + sectorIndex * 2;
-      bunkers.push({ x: bx, z: bz, role, hp: baseHp });
-    }
-
-    // 5. Volatile Fuel Depot Clusters (staggered chain-pop puzzles)
+    // 5. Volatile Fuel Depot Clusters
     const clusterCount = pattern === 'flak_corridor' || pattern === 'command_encounter' ? 2 : 1;
     for (let fc = 0; fc < clusterCount; fc++) {
       const anchorX = fc === 0 ? rng.range(-12, 12) : rng.range(-16, 16);
@@ -269,10 +321,18 @@ export class EncounterDirector {
         : 'IRON CITADEL COMMAND FORTRESS'
       : null;
 
+    const threatSpent = Math.max(0, threatBudget - remainingBudget);
+    const layoutHash = `s${sectorIndex}_${pattern}_${bunkers.length}b_${tanks.length}t_${(
+      (this.baseSeed ^ Math.imul(sectorIndex, 2654435761)) >>> 0
+    ).toString(16)}`;
+
     return {
       sectorIndex,
       pattern,
       patternTitle: PATTERN_TITLES[pattern],
+      threatBudget,
+      threatSpent,
+      layoutHash,
       isBossSector: bossSector,
       bossName,
       squads,

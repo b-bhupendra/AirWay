@@ -912,4 +912,55 @@ export class SoundEngine {
   public playGradeSlam(): void {
     this.playBaked('grade_slam', { gain: 0.78, reverb: true, priority: 5 });
   }
+
+  /** Sharp harmonic crack for 2.2x Deflection / Rear-Nozzle Critical Hits */
+  public playCritCrack(pan = 0): void {
+    if (!this.ctx || this.muted) return;
+    this.playBaked('chime_5', { gain: 0.56, rate: 1.48, pan, priority: 4 });
+    this.playBaked('armor_hit', { gain: 0.62, rate: 1.35, pan, priority: 4 });
+  }
+
+  /** Tense B-Minor pentatonic countdown tick during 35s post-plant timer */
+  public playPlantTick(urgency: number): void {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    // B-Minor root/fifth pulse shifting up an octave in final 8 seconds
+    const freq = urgency > 0.78 ? 987.77 : urgency > 0.45 ? 739.99 : 493.88;
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.exponentialRampToValueAtTime(0.16 + urgency * 0.14, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.09);
+    osc.connect(g);
+    g.connect(this.masterGain ?? this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  /** Hyper-velocity Twin Rail-Cannon sniper discharge */
+  public playRailCannon(pan = 0): void {
+    if (!this.ctx || this.muted) return;
+    this.playBaked('twin_laser', { gain: 0.76, rate: 0.72, pan, reverb: true, priority: 5 });
+    this.playBaked('armor_hit', { gain: 0.58, rate: 1.6, pan, priority: 4 });
+  }
+
+  /** Solar EMP flashbang burst */
+  public playSolarEmp(): void {
+    if (!this.ctx || this.muted) return;
+    this.playBaked('flow_pulse', { gain: 0.72, rate: 1.35, reverb: true, priority: 4 });
+  }
+
+  /** Chaff / IR flare smoke cloud pop */
+  public playChaffPop(pan = 0): void {
+    if (!this.ctx || this.muted) return;
+    this.playBaked('barrel_roll', { gain: 0.48, rate: 1.4, pan, priority: 3 });
+  }
+
+  /** 1vX Clutch victory fanfare */
+  public playClutchFanfare(): void {
+    if (!this.ctx || this.muted) return;
+    this.playBaked('mission_complete', { gain: 0.85, rate: 1.08, reverb: true, priority: 5 });
+  }
 }

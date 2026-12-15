@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  AlertTriangle,
   ArrowLeft,
   Award,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   Palette,
   RotateCcw,
   Sparkles,
+  Star,
   Trophy,
 } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -155,13 +157,21 @@ export function DebriefScreen({
         : `Reached Sector ${breakdown.sectorsCleared} of 8.`;
 
   const statsGrid = [
-    { label: 'Peak Combo', value: `${breakdown.maxCombo} Hits`, tone: 'text-amber-300' },
+    {
+      label: 'Peak Combo & Bank',
+      value: `${breakdown.maxCombo} Hits (+${(breakdown.comboBankBonus ?? 0).toLocaleString()})`,
+      tone: 'text-amber-300',
+    },
     { label: 'Accuracy', value: `${breakdown.accuracyPct}% (+${breakdown.accuracyBonus})`, tone: 'text-emerald-400' },
     { label: 'Bunkers & Bosses', value: `${breakdown.bunkersDestroyed} · ${breakdown.bossesDestroyed}`, tone: 'text-amber-400' },
     { label: 'Tanks & Chain Pops', value: `${breakdown.tanksDestroyed} · ${breakdown.chainPops}`, tone: 'text-orange-400' },
     { label: 'Fever & Supply Drops', value: `${breakdown.feverIgnitions} · ${breakdown.supplyDropsCollected}`, tone: 'text-purple-300' },
     { label: 'Surviving Allies', value: `${breakdown.survivingFriendlies} (+${breakdown.survivingBonus})`, tone: 'text-sky-300' },
   ];
+
+  const stars = breakdown.starRating;
+  const ctaLabel =
+    stars && stars.stars < 3 ? 'Retry for ★★★' : breakdown.isDailySortie ? 'Fly Daily Again' : 'Fly Again';
 
   return (
     <motion.div
@@ -246,6 +256,43 @@ export function DebriefScreen({
             </div>
           </div>
         </div>
+
+        {/* 3-Star Sortie Mastery Bar & Explicit Death Cause */}
+        {(stars || breakdown.deathCause) && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-white/[0.03] border border-white/10 px-3.5 py-2.5">
+            {stars && (
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <div className="flex items-center gap-1" aria-label={`${stars.stars} of 3 stars`}>
+                  {[1, 2, 3].map((idx) => (
+                    <Star
+                      key={idx}
+                      className={`w-4 h-4 ${
+                        idx <= stars.stars
+                          ? 'text-amber-400 fill-amber-400'
+                          : 'text-slate-600'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <span className={stars.completed ? 'text-emerald-400 font-semibold' : 'text-slate-400'}>
+                  ★ Clear
+                </span>
+                <span className={stars.cleanAllies ? 'text-emerald-400 font-semibold' : 'text-slate-400'}>
+                  ★★ Clean Allies
+                </span>
+                <span className={stars.aceHit ? 'text-amber-300 font-semibold' : 'text-slate-400'}>
+                  ★★★ Ace {stars.aceTarget.toLocaleString()}
+                </span>
+              </div>
+            )}
+            {breakdown.deathCause && (
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-rose-300 bg-rose-950/75 border border-rose-500/40 px-2.5 py-1 rounded-md">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                Downed by: {breakdown.deathCause}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Newly Unlocked Cosmetics / Directive Set Celebration Banner */}
         {(breakdown.newlyUnlockedCosmetics.length > 0 || breakdown.directiveSetCompletedThisRun) && (
@@ -448,7 +495,7 @@ export function DebriefScreen({
             className="h-11 px-8 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F6B868] via-[#F2A66B] to-[#E88274] hover:brightness-110 text-[#0B0F19] font-display text-xl font-bold tracking-wide shadow-[0_6px_22px_rgba(246,184,104,0.34)] cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-4 h-4" />
-            <span>Fly Again</span>
+            <span>{ctaLabel}</span>
           </motion.button>
         </div>
       </motion.div>

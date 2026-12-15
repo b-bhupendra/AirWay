@@ -20,6 +20,7 @@ const MIN_SCORE = 0;
 const MAX_SCORE = 5000000;
 const SORTIE_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_IDEMPOTENT_RUNS = 5000;
+const MAX_AUDIT_ENTRIES = 200;
 
 const ALLOWED_UPGRADE_IDS = new Set([
   'cannon_overclock',
@@ -63,6 +64,7 @@ export interface SortieEvaluationInput {
   feverIgnitions?: number;
   supplyDropsCollected?: number;
   accuracyBonus?: number;
+  comboBankBonus?: number;
   goldMedals?: number;
   baseMultiplier?: number;
   maxCombo?: number;
@@ -73,6 +75,7 @@ export interface SortieEvaluationInput {
   sectorsCleared?: number;
   combatScore?: number;
   finalScore?: number;
+  isDailySortie?: boolean;
   sortieSeed?: number;
   sortieToken?: string | null;
   runId?: string;
@@ -293,10 +296,16 @@ export function evaluateSortie(req: SortieEvaluationInput): SortieEvaluationResu
   const sectorsCleared = clampInt(req.sectorsCleared, 0, 1000);
   const maxCombo = clampInt(req.maxCombo, 0, 50000);
   const friendlyFire = clampInt(req.friendlyFireCount, 0, 1000);
+  const bulletsFired = clampInt(req.bulletsFired, 0, 200000);
+  const bombsDropped = clampInt(req.bombsDropped, 0, 5000);
   const elapsed = clampInt(req.elapsedSeconds, 0, 86400);
   const surviving = clampInt(req.survivingFriendlies, 0, 200);
   const baseMultiplier = clampFloat(req.baseMultiplier, 1.0, 3.0, 1.0);
   const sortieSeed = clampInt(req.sortieSeed, 0, 2_000_000_000);
+  const maxComboBankAllowed = Math.round(
+    maxCombo * 25 * (outcome === 'AIRCRAFT_DESTROYED' ? 0.5 : 1.0)
+  );
+  const verifiedComboBank = clampInt(req.comboBankBonus, 0, maxComboBankAllowed);
 
   // Unmultiplied base action score (allows elite tank value + staggered chain pop ceiling)
   const rawBaseCombat =
@@ -332,39 +341,51 @@ export function evaluateSortie(req: SortieEvaluationInput): SortieEvaluationResu
     Math.ceil(rawBaseCombat * comboCeiling * 1.5 * baseMultiplier) + 2000
   );
 
-  const survivingBonus = surviving * SCORING.SURVIVING_FRIENDLY;
+  const survivingBonus =
+    outcome === 'SORTIE_ABORTED' || outcome === 'AIRCRAFT_DESTROYED'
+      ? 0
+      : Math.round(surviving * SCORING.SURVIVING_FRIENDLY * baseMultiplier);
   const hasClaimedCombat = typeof req.combatScore === 'number' && Number.isFinite(req.combatScore);
   const hasClaimedFinal = typeof req.finalScore === 'number' && Number.isFinite(req.finalScore);
   const claimedCombat = hasClaimedCombat
     ? Math.max(0, Math.round(req.combatScore!))
     : hasClaimedFinal
-      ? Math.max(0, Math.round(req.finalScore! - survivingBonus))
+      ? Math.max(0, Math.round(req.finalScore! - survivingBonus - verifiedComboBank))
       : rawBaseCombat;
 
   const logPlausible = isPlausibleActionLog(req.actionLog, elapsed);
+  const minElapsedPlausible = Math.max(0, (sectorsCleared - 1) * 4);
+  const durationPlausible = elapsed >= minElapsedPlausible;
+  const killsPlausible =
+    enemies <= bulletsFired * 3 + bombsDropped * 18 + enemyByFriendly + chainPops * 8 + 15;
   const tokenVerified = verifySortieToken(mode, sortieSeed, req.sortieToken);
   const upgrades = sanitizeSelectedUpgrades(req.selectedUpgrades);
   const upgradeSlack = upgrades.length * 450;
   const adjustedMax = Math.min(MAX_SCORE, plausibleCombatMax + upgradeSlack);
   const withinBounds = claimedCombat <= adjustedMax;
 
+  const isPlausible = withinBounds && logPlausible && durationPlausible && killsPlausible;
   const verifiedCombatScore = clampInt(
-    withinBounds ? claimedCombat : adjustedMax,
+    isPlausible ? claimedCombat : Math.min(claimedCombat, adjustedMax),
     MIN_SCORE,
     MAX_SCORE
   );
-  const finalScore = clampInt(verifiedCombatScore + survivingBonus, MIN_SCORE, MAX_SCORE);
+  const finalScore = clampInt(
+    verifiedCombatScore + survivingBonus + verifiedComboBank,
+    MIN_SCORE,
+    MAX_SCORE
+  );
   const grade = computeMissionGrade(finalScore, outcome, friendlyFire, bunkers);
   const rankTitle = computePilotRankTitle(finalScore, bunkers);
   const rankLevel = computePilotRankLevel(rankTitle);
 
-  const validationStatus: ValidationStatus =
-    !withinBounds || !logPlausible
-      ? 'clamped'
-      : tokenVerified
-        ? 'accepted'
-        : 'unverified';
-  const submissionId = sanitizeRunId(req.runId) ?? `sub_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
+  const validationStatus: ValidationStatus = !isPlausible
+    ? 'clamped'
+    : tokenVerified
+      ? 'accepted'
+      : 'unverified';
+  const submissionId =
+    sanitizeRunId(req.runId) ?? `sub_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
 
   return {
     callsign,
@@ -580,6 +601,30 @@ class EmbeddedBackendEngine {
     string,
     { evaluation: SortieEvaluationResult; standing: GlobalStanding; profile: PilotProfileData }
   >();
+  private auditLog: Array<{
+    recordedAt: string;
+    uid: string;
+    mode: GameMode;
+    claimedFinal: number;
+    verifiedFinal: number;
+    status: ValidationStatus;
+  }> = [];
+
+  private recordAuditEntry(entry: {
+    uid: string;
+    mode: GameMode;
+    claimedFinal: number;
+    verifiedFinal: number;
+    status: ValidationStatus;
+  }): void {
+    this.auditLog.push({
+      recordedAt: new Date().toISOString(),
+      ...entry,
+    });
+    if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
+      this.auditLog.shift();
+    }
+  }
 
   private sortBoard(mode: GameMode): void {
     this.boards[mode].sort((a, b) => {
@@ -676,6 +721,15 @@ class EmbeddedBackendEngine {
     }
 
     const evaluation = evaluateSortie(raw);
+    if (evaluation.validationStatus === 'clamped') {
+      this.recordAuditEntry({
+        uid,
+        mode: evaluation.mode,
+        claimedFinal: clampInt(raw.finalScore, 0, MAX_SCORE),
+        verifiedFinal: evaluation.finalScore,
+        status: evaluation.validationStatus,
+      });
+    }
     const nowMs = Date.now();
     const board = this.boards[evaluation.mode];
     const existingIdx = board.findIndex((e) => e.uid === uid);

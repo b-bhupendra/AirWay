@@ -54,14 +54,41 @@ export type GraphicsQuality = 'performance' | 'balanced' | 'high';
 
 export type TouchControlsMode = 'auto' | 'always' | 'off';
 
+export type TouchScheme = 'one_thumb' | 'two_thumb';
+
 export type TouchHandedness = 'right' | 'left';
+
+export type OverdriveChoiceKind = 'rapid' | 'salvo' | 'shield';
 
 export interface GameSettings {
   graphicsQuality: GraphicsQuality;
   reducedMotion: boolean;
+  reduceFlashes: boolean;
+  showSubtitles: boolean;
   touchControlsMode: TouchControlsMode;
+  touchScheme: TouchScheme;
   touchHandedness: TouchHandedness;
   showPerfOverlay: boolean;
+}
+
+export interface DailyState {
+  dateKey: string;
+  seed: number;
+  attemptsUsed: number;
+  maxAttempts: number;
+  bestScore: number;
+  streakDays: number;
+  lastPlayedDate: string | null;
+  forgivenWeekKey: string | null;
+  forgivenUsed: boolean;
+}
+
+export interface StarRating {
+  stars: 0 | 1 | 2 | 3;
+  aceTarget: number;
+  completed: boolean;
+  cleanAllies: boolean;
+  aceHit: boolean;
 }
 
 export interface PerfTelemetry {
@@ -277,12 +304,17 @@ export interface ScoreBreakdown {
   initialFriendlies: number;
   combatScore: number;
   survivingBonus: number;
+  comboBankBonus: number;
   finalScore: number;
   grade: PilotGrade;
+  starRating: StarRating;
   isNewHighScore: boolean;
   highScore: number;
   outcome: 'MISSION_COMPLETE' | 'SQUADS_LOST' | 'AIRCRAFT_DESTROYED' | 'SORTIE_ABORTED';
+  deathCause: string | null;
   sectorsCleared: number;
+  isDailySortie: boolean;
+  dailyDateKey: string | null;
   runId: string;
   selectedUpgrades: RunUpgradeId[];
   sortieSeed: number;
@@ -367,9 +399,20 @@ export interface HudSnapshot {
   sectorBanner: { title: string; subtitle: string; medal?: SectorMedal } | null;
   activeDirectives: ActiveDirective[];
   encounterPatternTitle: string;
+  cannonHeat: number;
+  cannonOverheated: boolean;
+  comboInGraceTail: boolean;
+  overdriveChoiceActive: boolean;
+  overdriveChoiceTimer: number;
+  activeOverdriveKind: OverdriveChoiceKind | null;
+  activeOverdriveTimer: number;
+  ghostPaceDelta: number | null;
+  subtitleCue: string | null;
+  qualityAutoDowngraded: boolean;
+  isDailySortie: boolean;
   shieldTimer: number;
   overdriveTimer: number;
   selectedUpgrades: RunUpgradeId[];
-  perfTelemetry: PerfTelemetry;
+  perfTelemetry: PerfTelemetry | null;
   gameMode: GameMode;
 }

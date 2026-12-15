@@ -24,13 +24,20 @@ import {
   computeUpgradeModifiers,
   rollUpgradeDraftOptions,
   RunUpgradeModifiers,
+  shouldOfferUpgradeDraft,
 } from './progression/upgradeDraft';
 import { computeMissionGrade } from './ranking';
 import { EncounterDirector } from './encounters/EncounterDirector';
 import { FixedClock } from './simulation/FixedClock';
 import { SeededRandom } from './simulation/SeededRandom';
 import { SpatialHash } from './simulation/SpatialHash';
-import { getEndlessRecords, getHighScore, saveEndlessRecords, saveHighScore } from './storage';
+import {
+  evaluateStarRating,
+  getEndlessRecords,
+  getHighScore,
+  saveEndlessRecords,
+  saveHighScore,
+} from './storage';
 import {
   applyGoTerrainChunkBuffer,
   CHUNK_LENGTH,
@@ -55,6 +62,7 @@ import {
   getComboTier,
   GraphicsQuality,
   HudSnapshot,
+  OverdriveChoiceKind,
   PerfTelemetry,
   PickupKind,
   ProjectedCallout,
@@ -434,6 +442,7 @@ export class Warthog3DEngine {
   private pickupHaloInst!: THREE.InstancedMesh;
   private bombInst!: THREE.InstancedMesh;
   private empWaveRing!: THREE.Mesh;
+  private extractionBarrierMesh!: THREE.Mesh;
   private particleInst!: THREE.InstancedMesh;
 
   // Cosmetic visual state
@@ -530,10 +539,18 @@ export class Warthog3DEngine {
   private maxCombo = 0;
   private lastComboTierMult = 1.0;
   private comboTimer = 0;
+  private comboGraceTailTimer = 0;
+  private cannonHeat = 0;
+  private cannonOverheated = false;
+  private cannonOverheatTimer = 0;
   private flowCharge = 0;
   private feverActive = false;
   private feverRemaining = 0;
   private feverBlend = 0;
+  private overdriveChoiceActive = false;
+  private overdriveChoiceTimer = 0;
+  private activeOverdriveKind: OverdriveChoiceKind | null = null;
+  private activeOverdriveTimer = 0;
   private weaponsJamTimer = 0;
   private weaponMutation: WeaponMutationKind | null = null;
   private mutationTimer = 0;
@@ -548,6 +565,15 @@ export class Warthog3DEngine {
   private highScore = 0;
   private bestEndlessDistance = 0;
   private bestEndlessSector = 0;
+  private lastDamageSource: string | null = null;
+  private subtitleCue: string | null = null;
+  private subtitleTimer = 0;
+  private gateHoldSubtitleSent = false;
+  private reduceFlashes = false;
+  private isDailySortie = false;
+  private dailyDateKey: string | null = null;
+  private slowFrameAccum = 0;
+  private qualityAutoDowngraded = false;
 
   // Diegetic HUD recency timers
   private lastHullChangeAt = -10;
@@ -914,10 +940,14 @@ export class Warthog3DEngine {
     this.friendlyRifleInst = makeInst(rifleGeo, this.assets.matRifle, MAX_SOLDIERS, false);
     this.friendlyRingInst = makeInst(ringGeo, this.assets.matFriendlyRing, MAX_SOLDIERS, false);
 
+    const enemyTriGeo = this.assets.trackGeo(new THREE.CircleGeometry(1.12, 3));
+    enemyTriGeo.rotateX(-Math.PI / 2);
+    enemyTriGeo.translate(0, 0.09, 0);
+
     this.enemyBodyInst = makeInst(bodyGeo, this.assets.matEnemyBody, MAX_SOLDIERS, cast);
     this.enemyHelmInst = makeInst(helmGeo, this.assets.matEnemyHelmet, MAX_SOLDIERS, false);
     this.enemyRifleInst = makeInst(rifleGeo, this.assets.matRifle, MAX_SOLDIERS, false);
-    this.enemyRingInst = makeInst(ringGeo, this.assets.matEnemyRing, MAX_SOLDIERS, false);
+    this.enemyRingInst = makeInst(enemyTriGeo, this.assets.matEnemyRing, MAX_SOLDIERS, false);
 
     const trunkGeo = this.assets.trackGeo(new THREE.CylinderGeometry(0.2, 0.36, 1.65, 8));
     trunkGeo.translate(0, 0.82, 0);
@@ -986,6 +1016,19 @@ export class Warthog3DEngine {
     this.empWaveRing = new THREE.Mesh(empGeo, empMat);
     this.empWaveRing.visible = false;
     this.scene.add(this.empWaveRing);
+
+    const barrierGeo = this.assets.trackGeo(new THREE.BoxGeometry(PLAYABLE_HALF_WIDTH * 2 + 6, 2.2, 0.65));
+    const barrierMat = this.assets.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xf97316,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      })
+    );
+    this.extractionBarrierMesh = new THREE.Mesh(barrierGeo, barrierMat);
+    this.extractionBarrierMesh.visible = false;
+    this.scene.add(this.extractionBarrierMesh);
 
     const partGeo = this.assets.trackGeo(new THREE.IcosahedronGeometry(0.55, 0));
     const partMat = this.assets.trackMat(
@@ -1165,12 +1208,25 @@ export class Warthog3DEngine {
    * 0-Second Instant Re-Launch: Resets pools & terrain in-place without reloading WebGL assets.
    */
   public instantRelaunch(): void {
-    this.start(this.gameMode);
+    this.start(this.gameMode, {
+      isDaily: this.isDailySortie,
+      dailyDateKey: this.dailyDateKey,
+      forcedSeed: this.isDailySortie ? this.sortieSeed : undefined,
+    });
   }
 
-  public start(mode: GameMode): void {
+  public start(
+    mode: GameMode,
+    opts?: { isDaily?: boolean; dailyDateKey?: string | null; forcedSeed?: number }
+  ): void {
     this.stop();
     this.gameMode = mode;
+    this.isDailySortie = Boolean(opts?.isDaily);
+    this.dailyDateKey = opts?.dailyDateKey ?? null;
+    if (typeof opts?.forcedSeed === 'number' && Number.isFinite(opts.forcedSeed)) {
+      this.sortieSeed = Math.floor(opts.forcedSeed);
+      this.terrainWorker.setSeed(this.sortieSeed);
+    }
     this.sound.unlock();
     this.sound.setFeverMode(false);
     this.highScore = getHighScore(mode);
@@ -1226,10 +1282,18 @@ export class Warthog3DEngine {
     this.maxCombo = 0;
     this.lastComboTierMult = 1.0;
     this.comboTimer = 0;
+    this.comboGraceTailTimer = 0;
+    this.cannonHeat = 0;
+    this.cannonOverheated = false;
+    this.cannonOverheatTimer = 0;
     this.flowCharge = 0;
     this.feverActive = false;
     this.feverRemaining = 0;
     this.feverBlend = 0;
+    this.overdriveChoiceActive = false;
+    this.overdriveChoiceTimer = 0;
+    this.activeOverdriveKind = null;
+    this.activeOverdriveTimer = 0;
     this.weaponsJamTimer = 0;
     this.weaponMutation = null;
     this.mutationTimer = 0;
@@ -1237,6 +1301,7 @@ export class Warthog3DEngine {
     this.grazePulse = 0;
     this.empWaveProgress = -1;
     this.empWaveRing.visible = false;
+    this.extractionBarrierMesh.visible = false;
     this.wingmanDrone.root.visible = false;
     this.friendlyFireCount = 0;
     this.bulletsFired = 0;
@@ -1252,6 +1317,12 @@ export class Warthog3DEngine {
     this.sectorStatsMap.clear();
     this.sectorMedals = [];
     this.actionLog = [];
+    this.lastDamageSource = null;
+    this.subtitleCue = null;
+    this.subtitleTimer = 0;
+    this.gateHoldSubtitleSent = false;
+    this.slowFrameAccum = 0;
+    this.qualityAutoDowngraded = false;
 
     this.bombsReady = MAX_BOMBS_RACK;
     this.bombReloadTimer = 0;
@@ -1404,6 +1475,7 @@ export class Warthog3DEngine {
   public applySettings(settings: GameSettings): void {
     this.graphicsQuality = settings.graphicsQuality;
     this.reducedMotion = settings.reducedMotion;
+    this.reduceFlashes = settings.reduceFlashes;
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 
     if (this.isSoftwareGl || settings.graphicsQuality === 'performance') {
@@ -1546,16 +1618,23 @@ export class Warthog3DEngine {
     return pts;
   }
 
+  private pushSubtitle(text: string, duration = 2.4): void {
+    this.subtitleCue = text;
+    this.subtitleTimer = Math.max(duration, 1.2);
+  }
+
   private bumpCombo(delta: number): void {
     this.combo += delta;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
     this.comboTimer = 1;
+    this.comboGraceTailTimer = 0;
     const secStats = this.getOrCreateSectorStats(this.activeSectorNumber);
     secStats.maxCombo = Math.max(secStats.maxCombo, this.combo);
 
     const tier = getComboTier(this.combo);
     if (tier.multiplier > this.lastComboTierMult && tier.title) {
       this.lastComboTierMult = tier.multiplier;
+      this.pushSubtitle(`COMBO TIER · ${tier.title} (${tier.multiplier.toFixed(1)}x)`, 2.0);
       this.addCallout(
         this.plane.x,
         this.plane.y + 3.0,
@@ -1568,16 +1647,53 @@ export class Warthog3DEngine {
   }
 
   private addFlowCharge(delta: number): void {
-    if (this.feverActive) return;
+    if (this.feverActive || this.overdriveChoiceActive) return;
     const prev = this.flowCharge;
     this.flowCharge = Math.min(100, this.flowCharge + delta * this.upgradeMods.flowGainMult);
     if (this.flowCharge !== prev) {
       this.lastFlowChangeAt = this.elapsedSeconds;
     }
-    // Auto-ignite Akatsuki Fever at 100% Flow for explosive mid-sortie dopamine spikes!
-    if (this.flowCharge >= 100 && !this.feverActive) {
-      this.igniteAkatsukiFever();
+    // Open brief 1.25s slow-mo Overdrive tactical choice at 100% Flow!
+    if (this.flowCharge >= 100 && !this.feverActive && !this.overdriveChoiceActive) {
+      this.openOverdriveChoice();
     }
+  }
+
+  private openOverdriveChoice(): void {
+    this.overdriveChoiceActive = true;
+    this.overdriveChoiceTimer = 1.25;
+    this.flowCharge = 100;
+    this.lastFlowChangeAt = this.elapsedSeconds;
+    this.pushSubtitle('OVERDRIVE READY · CHOOSE [1] RAPID · [2] SALVO · [3] SHIELD', 1.8);
+    this.sound.playPickup();
+    this.emitHudSnapshot();
+  }
+
+  /** Applies the player's chosen 3-way Overdrive specialization and ignites Akatsuki Fever. */
+  public chooseOverdrive(kind: OverdriveChoiceKind): void {
+    if (!this.running) return;
+    this.overdriveChoiceActive = false;
+    this.overdriveChoiceTimer = 0;
+    this.activeOverdriveKind = kind;
+    this.cannonHeat = 0;
+    this.cannonOverheated = false;
+    this.cannonOverheatTimer = 0;
+
+    if (kind === 'rapid') {
+      this.activeOverdriveTimer = 8.0;
+      this.overdriveTimer = Math.max(this.overdriveTimer, 8.0);
+      this.pushSubtitle('OVERDRIVE: RAPID CANNON — 2X FIRE RATE & ZERO HEAT (8s)', 2.4);
+    } else if (kind === 'salvo') {
+      this.activeOverdriveTimer = 8.0;
+      this.bombsReady = MAX_BOMBS_RACK + this.upgradeMods.extraBombSlots;
+      this.pushSubtitle('OVERDRIVE: MK-82 SALVO — UNLIMITED INSTANT BOMBS (8s)', 2.4);
+    } else {
+      this.activeOverdriveTimer = 10.0;
+      this.shieldTimer = Math.max(this.shieldTimer, 10.0);
+      this.pushSubtitle('OVERDRIVE: AEGIS SHIELD — FLAK IMMUNE BARRIER (10s)', 2.4);
+    }
+
+    this.igniteAkatsukiFever(kind);
   }
 
   private triggerFriendlyJam(x: number, y: number, z: number): void {
@@ -1585,11 +1701,13 @@ export class Warthog3DEngine {
     this.combo = 0;
     this.lastComboTierMult = 1.0;
     this.comboTimer = 0;
+    this.comboGraceTailTimer = 0;
     this.weaponsJamTimer = WEAPONS_JAM_DURATION;
-    this.friendlyFireFlash = 1;
+    this.friendlyFireFlash = this.reduceFlashes ? 0.25 : 1;
     this.shakeMagnitude = Math.max(this.shakeMagnitude, this.reducedMotion ? 0.25 : 0.85);
     this.sound.playWeaponsJam();
     this.logAction('jam');
+    this.pushSubtitle('FRIENDLY FIRE — WEAPONS JAMMED 1.5s & COMBO RESET', 2.2);
     this.addCallout(x, y + 2.4, z, 'WEAPONS JAM · 1.5s', '#EF4444', 1.25);
   }
 
@@ -1602,11 +1720,14 @@ export class Warthog3DEngine {
       this.sound.playFriendlyWarning();
       return;
     }
-    if (this.bombsReady <= 0 || this.bombDropCooldown > 0) return;
+    const salvoFree = this.activeOverdriveKind === 'salvo' && this.activeOverdriveTimer > 0;
+    if ((!salvoFree && this.bombsReady <= 0) || this.bombDropCooldown > 0) return;
 
-    this.bombsReady--;
+    if (!salvoFree) {
+      this.bombsReady--;
+    }
     this.bombsDropped++;
-    this.bombDropCooldown = 0.24;
+    this.bombDropCooldown = salvoFree ? 0.14 : 0.24;
     this.bombBayPulse = 1.0;
     const p = this.plane;
     const forwardScroll = SCROLL_SPEED_3D * p.speedMultiplier;
@@ -1664,7 +1785,7 @@ export class Warthog3DEngine {
     this.emitHudSnapshot();
   }
 
-  private igniteAkatsukiFever(): void {
+  private igniteAkatsukiFever(kind: OverdriveChoiceKind = 'rapid'): void {
     this.feverActive = true;
     this.feverRemaining = FEVER_DURATION_SECONDS;
     this.feverIgnitions++;
@@ -1677,11 +1798,12 @@ export class Warthog3DEngine {
     if (!this.reducedMotion) {
       this.fovPunch = 3.2;
     }
+    const kindLabel = kind === 'rapid' ? 'RAPID OVERDRIVE' : kind === 'salvo' ? 'SALVO OVERDRIVE' : 'AEGIS OVERDRIVE';
     this.addCallout(
       this.plane.x,
       this.plane.y + 2.8,
       this.plane.z - 1.5,
-      'AKATSUKI FEVER · OVERDRIVE!',
+      `AKATSUKI FEVER · ${kindLabel}!`,
       '#C084FC',
       1.35
     );
@@ -1796,16 +1918,17 @@ export class Warthog3DEngine {
       outcome === 'SORTIE_ABORTED' || outcome === 'AIRCRAFT_DESTROYED'
         ? 0
         : Math.round(survivingFriendlies * SCORING.SURVIVING_FRIENDLY * this.baseMultiplier);
-    const finalScore = combatScore + survivingBonus;
+    // End-of-Run Combo Bank: 25 pts per max combo (halved if aircraft destroyed)
+    const comboBankBonus = Math.round(
+      this.maxCombo * 25 * (outcome === 'AIRCRAFT_DESTROYED' ? 0.5 : 1.0)
+    );
+    const finalScore = combatScore + survivingBonus + comboBankBonus;
     const grade = computeMissionGrade(
       finalScore,
       outcome,
       this.friendlyFireCount,
       this.bunkersDestroyed
     );
-
-    const saved = saveHighScore(this.gameMode, finalScore);
-    this.highScore = saved.highScore;
 
     const distanceMeters = Math.round(Math.max(0, -this.cameraZ) * 10);
     const sectorsCleared =
@@ -1814,6 +1937,20 @@ export class Warthog3DEngine {
           ? BATTLEFIELD_CONFIG.TOTAL_SECTORS
           : Math.min(BATTLEFIELD_CONFIG.TOTAL_SECTORS, Math.max(1, this.activeSectorNumber))
         : Math.max(1, this.activeSectorNumber);
+
+    const starRating = evaluateStarRating({
+      outcome,
+      sectorsCleared,
+      friendlyFireCount: this.friendlyFireCount,
+      survivingFriendlies,
+      initialFriendlies: this.initialFriendlies,
+      finalScore,
+      mode: this.gameMode,
+      isDaily: this.isDailySortie,
+    });
+
+    const saved = saveHighScore(this.gameMode, finalScore);
+    this.highScore = saved.highScore;
 
     let bestEndlessDistance = this.bestEndlessDistance;
     let bestEndlessSector = this.bestEndlessSector;
@@ -1855,6 +1992,7 @@ export class Warthog3DEngine {
       shotsHit: this.shotsHit,
       accuracyPct,
       accuracyBonus: this.accuracyBonusTotal,
+      comboBankBonus,
       sectorMedals: [...this.sectorMedals],
       goldMedals,
       baseMultiplier: this.baseMultiplier,
@@ -1868,6 +2006,10 @@ export class Warthog3DEngine {
       survivingBonus,
       finalScore,
       grade,
+      starRating,
+      deathCause: outcome === 'AIRCRAFT_DESTROYED' ? (this.lastDamageSource ?? 'Hostile Flak Barrage') : null,
+      isDailySortie: this.isDailySortie,
+      dailyDateKey: this.dailyDateKey,
       isNewHighScore: saved.isNew,
       highScore: saved.highScore,
       outcome,
@@ -2138,10 +2280,45 @@ export class Warthog3DEngine {
     const visualDt = Math.min(0.055, Math.max(0.001, rawDt));
 
     if (!this.paused) {
+      // Adaptive quality auto-downgrade if sustained frame budget is missed (>2.2s under ~22fps)
+      if (!this.isSoftwareGl && this.graphicsQuality !== 'performance' && !this.overdriveChoiceActive) {
+        if (rawDt > 0.045 && rawDt < 0.25) {
+          this.slowFrameAccum += rawDt;
+          if (this.slowFrameAccum >= 2.2) {
+            this.slowFrameAccum = 0;
+            const nextTier: GraphicsQuality =
+              this.graphicsQuality === 'high' ? 'balanced' : 'performance';
+            this.qualityAutoDowngraded = true;
+            this.applySettings({
+              graphicsQuality: nextTier,
+              reducedMotion: this.reducedMotion,
+              reduceFlashes: this.reduceFlashes,
+              showSubtitles: false,
+              touchControlsMode: 'auto',
+              touchScheme: 'one_thumb',
+              touchHandedness: 'right',
+              showPerfOverlay: false,
+            });
+            this.pushSubtitle(`Graphics stepped down to ${nextTier.toUpperCase()} for smooth FPS`, 3.0);
+          }
+        } else {
+          this.slowFrameAccum = Math.max(0, this.slowFrameAccum - visualDt * 0.5);
+        }
+      }
+
+      if (this.overdriveChoiceActive) {
+        this.overdriveChoiceTimer -= visualDt;
+        if (this.overdriveChoiceTimer <= 0) {
+          this.chooseOverdrive('rapid');
+        }
+      }
+
+      const simScale = this.overdriveChoiceActive ? 0.28 : 1.0;
+
       if (this.hitStopTimer > 0) {
         this.hitStopTimer = Math.max(0, this.hitStopTimer - visualDt);
       } else {
-        const res = this.fixedClock.advance(rawDt, (stepDt) => {
+        const res = this.fixedClock.advance(rawDt * simScale, (stepDt) => {
           if (this.running && !this.paused) {
             this.update(stepDt);
           }
@@ -2297,12 +2474,32 @@ export class Warthog3DEngine {
       }
     }
 
-    // Generous 4.6s combo grace period
+    if (this.subtitleTimer > 0) {
+      this.subtitleTimer = Math.max(0, this.subtitleTimer - dt);
+      if (this.subtitleTimer === 0) {
+        this.subtitleCue = null;
+      }
+    }
+
+    // Generous 4.6s combo timer + 0.75s flashing Grace Tail before reset
     if (this.comboTimer > 0) {
       this.comboTimer = Math.max(0, this.comboTimer - dt / COMBO_GRACE_SECONDS);
-      if (this.comboTimer === 0) {
+      if (this.comboTimer === 0 && this.combo > 0) {
+        this.comboGraceTailTimer = 0.75;
+      }
+    } else if (this.comboGraceTailTimer > 0) {
+      this.comboGraceTailTimer = Math.max(0, this.comboGraceTailTimer - dt);
+      if (this.comboGraceTailTimer === 0) {
         this.combo = 0;
         this.lastComboTierMult = 1.0;
+      }
+    }
+
+    // Active Overdrive specialization timer
+    if (this.activeOverdriveTimer > 0) {
+      this.activeOverdriveTimer = Math.max(0, this.activeOverdriveTimer - dt);
+      if (this.activeOverdriveTimer === 0) {
+        this.activeOverdriveKind = null;
       }
     }
 
@@ -2374,8 +2571,13 @@ export class Warthog3DEngine {
 
     if (!secObj.primaryDone && currentDist >= sectorGateDistance) {
       this.gateHolding = true;
+      if (!this.gateHoldSubtitleSent) {
+        this.gateHoldSubtitleSent = true;
+        this.pushSubtitle(`HOLDING AT SECTOR GATE — ${secObj.primaryLabel.toUpperCase()}`, 2.6);
+      }
     } else {
       this.gateHolding = false;
+      this.gateHoldSubtitleSent = false;
       if (secObj.primaryDone && currentDist >= this.activeSectorNumber * SECTOR_LEN_3D) {
         const clearedSector = this.activeSectorNumber;
         this.evaluateCompletedSector(clearedSector);
@@ -2389,20 +2591,22 @@ export class Warthog3DEngine {
           this.gameMode
         ).patternTitle;
 
-        // Offer seeded 3-choice between-sector Upgrade Draft!
+        // Capped non-duplicate Upgrade Draft (Sectors 2 & 5 in Sortie; every 3rd in Endless)
         const shouldDraft =
-          this.callbacks.onUpgradeDraft &&
-          (this.gameMode === 'sortie' || clearedSector % 2 === 0);
+          Boolean(this.callbacks.onUpgradeDraft) &&
+          shouldOfferUpgradeDraft(clearedSector, this.gameMode);
         if (shouldDraft && this.callbacks.onUpgradeDraft) {
           const options = rollUpgradeDraftOptions(
             this.sortieSeed,
             clearedSector,
             this.selectedUpgrades
           );
-          this.setPaused(true);
-          this.emitHudSnapshot();
-          this.callbacks.onUpgradeDraft(clearedSector, options);
-          return;
+          if (options.length > 0) {
+            this.setPaused(true);
+            this.emitHudSnapshot();
+            this.callbacks.onUpgradeDraft(clearedSector, options);
+            return;
+          }
         }
       }
     }
@@ -2910,10 +3114,24 @@ export class Warthog3DEngine {
     }
     arcPos.needsUpdate = true;
 
-    // Cannon / Twin Laser firing (respects 1.5s Weapons Jam, Touch Fire & Overdrive Pickup)
+    // GAU-8 Cannon Heat Gauge (burst discipline without score penalties)
+    const rapidActive = this.activeOverdriveKind === 'rapid' && this.activeOverdriveTimer > 0;
     const wantsFire = this.keys.has('Space') || this.mouseDown || this.touchFiring;
-    const overdriveFactor = this.overdriveTimer > 0 ? 0.68 : 1.0;
-    if (wantsFire && this.weaponsJamTimer <= 0 && p.fireCooldown <= 0) {
+    const overdriveFactor = rapidActive ? 0.5 : this.overdriveTimer > 0 ? 0.68 : 1.0;
+
+    if (this.cannonOverheated) {
+      this.cannonOverheatTimer = Math.max(0, this.cannonOverheatTimer - dt);
+      this.cannonHeat = Math.max(0, (this.cannonOverheatTimer / 1.2) * 100);
+      if (this.cannonOverheatTimer === 0) {
+        this.cannonOverheated = false;
+        this.cannonHeat = 0;
+      }
+    } else if (!wantsFire || this.weaponsJamTimer > 0) {
+      const coolSpeed = 28 * this.upgradeMods.heatCoolMult * (p.throttleMode === 'BOOST' ? 1.25 : 1.0);
+      this.cannonHeat = Math.max(0, this.cannonHeat - coolSpeed * dt);
+    }
+
+    if (wantsFire && this.weaponsJamTimer <= 0 && !this.cannonOverheated && p.fireCooldown <= 0) {
       if (this.friendlyInSight && this.friendlyWarnChirpCooldown <= 0) {
         this.sound.playFriendlyWarning();
         this.friendlyWarnChirpCooldown = 0.35;
@@ -2924,6 +3142,16 @@ export class Warthog3DEngine {
       } else {
         this.fireGau8Round();
         p.fireCooldown = (this.focusActive ? 0.052 : 0.06) * overdriveFactor;
+        if (!rapidActive) {
+          this.cannonHeat = Math.min(100, this.cannonHeat + 1.55 * this.upgradeMods.heatBuildMult);
+          if (this.cannonHeat >= 100) {
+            this.cannonOverheated = true;
+            this.cannonOverheatTimer = 1.2;
+            this.sound.playFriendlyWarning();
+            this.pushSubtitle('GAU-8 OVERHEATED — COOLING 1.2s', 1.4);
+            this.addCallout(p.x, p.y + 2.1, p.z, 'CANNON OVERHEAT', '#F97316', 1.08);
+          }
+        }
       }
     }
   }
@@ -4367,7 +4595,7 @@ export class Warthog3DEngine {
         } else if (Math.abs(p.y - plane.y) < 2.6) {
           if (plane.invulnTimer <= 0 && distSq < 0.96 * 0.96) {
             consumed = true;
-            this.damageAircraft(15, p.x, p.y, p.z);
+            this.damageAircraft(15, p.x, p.y, p.z, 'Flak Bunker Barrage');
             if (!this.running) return;
           } else if (!p.grazed && distSq < 3.55 * 3.55) {
             p.grazed = true;
@@ -4399,7 +4627,7 @@ export class Warthog3DEngine {
         const horizSq = dx * dx + dz * dz;
         if (plane.invulnTimer <= 0 && horizSq + dy * dy * 1.2 < 1.35 * 1.35) {
           consumed = true;
-          this.damageAircraft(20, p.x, p.y, p.z);
+          this.damageAircraft(20, p.x, p.y, p.z, 'Anti-Air Tank Shell');
           if (!this.running) return;
         } else if (!p.grazed && Math.abs(dy) < 2.6 && horizSq < 3.55 * 3.55) {
           p.grazed = true;
@@ -4541,27 +4769,35 @@ export class Warthog3DEngine {
     this.pickups = kept;
   }
 
-  private damageAircraft(amount: number, hx: number, hy: number, hz: number): void {
+  private damageAircraft(
+    amount: number,
+    hx: number,
+    hy: number,
+    hz: number,
+    sourceLabel = 'Hostile Flak Fire'
+  ): void {
     const plane = this.plane;
     if (this.shieldTimer > 0) {
-      // Aegis Energy Shield absorbs impact without breaking combo!
-      this.shieldTimer = Math.max(0, this.shieldTimer - 2.2);
+      // Aegis Energy Shield absorbs impact cleanly (Overdrive Shield stays up for full duration!)
+      if (this.activeOverdriveKind !== 'shield') {
+        this.shieldTimer = Math.max(0, this.shieldTimer - 2.2);
+      }
       plane.invulnTimer = 0.55;
       this.spawnSparks(hx, hy, hz);
       this.sound.playArmorHit();
       this.addCallout(plane.x, plane.y + 2.2, plane.z, 'SHIELD ABSORBED!', '#22D3EE', 1.05);
       return;
     }
+    this.lastDamageSource = sourceLabel;
     plane.hp = Math.max(0, plane.hp - amount);
     this.lastHullChangeAt = this.elapsedSeconds;
-    plane.hitFlash = 1;
+    plane.hitFlash = this.reduceFlashes ? 0.35 : 1;
     plane.invulnTimer = 0.85;
-    this.combo = 0;
-    this.lastComboTierMult = 1.0;
-    this.comboTimer = 0;
-    this.friendlyFireFlash = Math.max(this.friendlyFireFlash, 0.78);
+    // Taking hull damage does NOT break combo (only timer expiry or Friendly Fire breaks combo)
+    this.friendlyFireFlash = Math.max(this.friendlyFireFlash, this.reduceFlashes ? 0.22 : 0.78);
     this.shakeMagnitude = Math.max(this.shakeMagnitude, this.reducedMotion ? 0.3 : 1.15);
     this.spawnSparks(hx, hy, hz);
+    this.pushSubtitle(`HULL HIT (-${amount}) BY ${sourceLabel.toUpperCase()}`, 1.8);
 
     this.projectiles = this.projectiles.filter((pr) => {
       if (pr.kind !== 'danmaku_orb') return true;
@@ -5046,8 +5282,18 @@ export class Warthog3DEngine {
       this.empWaveRing.scale.set(r, 1, r);
       (this.empWaveRing.material as THREE.MeshBasicMaterial).opacity = Math.max(
         0,
-        (1 - this.empWaveProgress) * 0.88
+        (1 - this.empWaveProgress) * (this.reduceFlashes ? 0.45 : 0.88)
       );
+    }
+
+    // Physical glowing extraction/sector hold barrier across canyon when primary target is alive
+    this.extractionBarrierMesh.visible = this.gateHolding;
+    if (this.gateHolding) {
+      const bz = this.cameraZ - 26;
+      const by = groundHeightAt(0, bz) + 2.4;
+      this.extractionBarrierMesh.position.set(0, by, bz);
+      const pulse = this.reduceFlashes ? 0.42 : 0.35 + Math.sin(this.elapsedSeconds * 7) * 0.16;
+      (this.extractionBarrierMesh.material as THREE.MeshBasicMaterial).opacity = pulse;
     }
 
     // 3. Gun-Sight & CCIP Visuals
@@ -5518,6 +5764,16 @@ export class Warthog3DEngine {
     const comboTier = getComboTier(this.combo);
     const liveScoreRounded = Math.max(0, Math.round(this.liveScore));
 
+    const ghostPaceDelta =
+      this.highScore > 200
+        ? this.gameMode === 'sortie'
+          ? Math.round(liveScoreRounded - this.highScore * Math.max(0.05, sectorProgress))
+          : Math.round(
+              liveScoreRounded -
+                this.highScore * Math.min(1.5, distanceMeters / Math.max(120, this.bestEndlessDistance || 2400))
+            )
+        : null;
+
     this.callbacks.onHudUpdate({
       enemiesRemaining,
       tanksRemaining,
@@ -5533,16 +5789,23 @@ export class Warthog3DEngine {
       grazeCount: this.grazeCount,
       combo: this.combo,
       comboTimer: this.comboTimer,
+      comboInGraceTail: this.comboGraceTailTimer > 0,
       comboMultiplier: comboTier.multiplier,
       comboTitle: comboTier.title,
       nextComboThreshold: comboTier.nextThreshold,
       comboProgressToNext: comboTier.progressToNext,
+      cannonHeat: Math.round(this.cannonHeat),
+      cannonOverheated: this.cannonOverheated,
       canyonSkimActive: this.plane.throttleMode === 'BOOST',
       baseMultiplier: this.baseMultiplier,
       flowCharge: Math.round(this.flowCharge),
       feverActive: this.feverActive,
       feverRemaining: this.feverRemaining,
       feverDuration: FEVER_DURATION_SECONDS,
+      overdriveChoiceActive: this.overdriveChoiceActive,
+      overdriveChoiceTimer: this.overdriveChoiceTimer,
+      activeOverdriveKind: this.activeOverdriveKind,
+      activeOverdriveTimer: this.activeOverdriveTimer,
       focusActive: this.focusActive,
       weaponsJamTimer: this.weaponsJamTimer,
       bombsReady: this.bombsReady,
@@ -5569,6 +5832,7 @@ export class Warthog3DEngine {
             ),
       liveScore: liveScoreRounded,
       highScore: Math.max(this.highScore, liveScoreRounded),
+      ghostPaceDelta,
       currentSector,
       totalSectors: BATTLEFIELD_CONFIG.TOTAL_SECTORS,
       sectorProgress,
@@ -5588,12 +5852,15 @@ export class Warthog3DEngine {
       callouts: projectedCallouts,
       sectorObjective: this.getCurrentSectorObjective(),
       sectorBanner: this.sectorBanner,
+      subtitleCue: this.subtitleCue,
       activeDirectives: this.activeDirectives,
       encounterPatternTitle: this.currentPatternTitle,
       shieldTimer: this.shieldTimer,
       overdriveTimer: this.overdriveTimer,
       selectedUpgrades: [...this.selectedUpgrades],
       perfTelemetry: { ...this.perfTelemetry },
+      qualityAutoDowngraded: this.qualityAutoDowngraded,
+      isDailySortie: this.isDailySortie,
       gameMode: this.gameMode,
     });
   }

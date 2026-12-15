@@ -2,6 +2,7 @@
 
 import {
   BookOpen,
+  Calendar,
   Check,
   Flame,
   Gauge,
@@ -13,6 +14,7 @@ import {
   Radar,
   RotateCcw,
   SlidersHorizontal,
+  Star,
   Trophy,
   Volume2,
   VolumeX,
@@ -23,11 +25,13 @@ import dynamic from 'next/dynamic';
 import { useState } from 'react';
 import { COATING_CATALOG, PLUME_CATALOG, TRAIL_CATALOG } from '../game/progression';
 import { LeaderboardEntry, PilotProfileData } from '../game/ranking';
+import { getSortieAceTarget } from '../game/storage';
 import {
   COMBO_TIERS,
   CosmeticCoatingId,
   CosmeticPlumeId,
   CosmeticTrailId,
+  DailyState,
   GameMode,
   GameSettings,
   GraphicsQuality,
@@ -35,7 +39,9 @@ import {
   SCORING,
   TouchControlsMode,
   TouchHandedness,
+  TouchScheme,
 } from '../game/types';
+import { CanyonStrikeMastery, StrikeTeam } from '../game/canyonStrike/types';
 import type { HangarCameraPreset, HangarHotspotId } from './BriefingHangarCanvas';
 import { LeaderboardPanel } from './LeaderboardPanel';
 
@@ -54,9 +60,14 @@ const BriefingHangarCanvas = dynamic(
 );
 
 export type HangarDrawerTab = 'loadout' | 'rankings' | 'intel' | 'settings' | null;
+export type HangarMode = GameMode | 'canyon_strike';
 
 interface BriefingScreenProps {
   mode: GameMode;
+  activeHangarMode: HangarMode;
+  strikeTeam: StrikeTeam;
+  strikeRoomCode: string;
+  strikeMastery: CanyonStrikeMastery;
   highScore: number;
   muted: boolean;
   settings: GameSettings;
@@ -64,15 +75,19 @@ interface BriefingScreenProps {
   callsign: string;
   profile: PilotProfileData | null;
   progression: ProgressionState;
+  dailyState: DailyState;
   initialDrawer?: HangarDrawerTab;
   leaderboard: LeaderboardEntry[];
   leaderboardLoading: boolean;
   leaderboardError: string | null;
   signingIn: boolean;
-  onModeChange: (mode: GameMode) => void;
+  onHangarModeChange: (mode: HangarMode) => void;
+  onStrikeTeamChange: (team: StrikeTeam) => void;
+  onStrikeRoomCodeChange: (code: string) => void;
   onToggleMute: () => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onLaunch: () => void;
+  onLaunchDaily: () => void;
   onEquipCoating: (id: CosmeticCoatingId) => void;
   onEquipPlume: (id: CosmeticPlumeId) => void;
   onEquipTrail: (id: CosmeticTrailId) => void;
@@ -86,6 +101,10 @@ const TACTILE_SPRING = { type: 'spring', stiffness: 450, damping: 28 } as const;
 
 export function BriefingScreen({
   mode,
+  activeHangarMode,
+  strikeTeam,
+  strikeRoomCode,
+  strikeMastery,
   highScore,
   muted,
   settings,
@@ -93,15 +112,19 @@ export function BriefingScreen({
   callsign,
   profile,
   progression,
+  dailyState,
   initialDrawer = null,
   leaderboard,
   leaderboardLoading,
   leaderboardError,
   signingIn,
-  onModeChange,
+  onHangarModeChange,
+  onStrikeTeamChange,
+  onStrikeRoomCodeChange,
   onToggleMute,
   onUpdateSettings,
   onLaunch,
+  onLaunchDaily,
   onEquipCoating,
   onEquipPlume,
   onEquipTrail,
@@ -327,60 +350,153 @@ export function BriefingScreen({
         </div>
 
         {/* Launch Strip: Mode Toggle + Dominant Sunrise-Amber Launch Sortie CTA */}
-        <div className="pointer-events-auto rounded-2xl bg-[#0B0F19]/90 border border-white/12 px-4 py-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shadow-2xl">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-            <div className="inline-flex p-1 rounded-lg bg-[#060911] border border-white/10">
-              {(['sortie', 'endless'] as const).map((m) => {
-                const active = mode === m;
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => onModeChange(m)}
-                    className={`relative h-9 px-4 text-xs sm:text-sm font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                      active ? 'text-[#0B0F19]' : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    {active && (
-                      <motion.span
-                        layoutId="hangar-mode-pill"
-                        transition={TACTILE_SPRING}
-                        className="absolute inset-0 rounded-md bg-gradient-to-r from-[#F6B868] to-[#E88A72]"
-                      />
-                    )}
-                    <span className="relative z-10">
-                      {m === 'sortie' ? '8-Sector Sortie' : 'Endless Survival'}
-                    </span>
-                  </button>
-                );
-              })}
+        <div className="pointer-events-auto rounded-2xl bg-[#0B0F19]/90 border border-white/12 px-4 py-3 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 shadow-2xl">
+          <div className="flex flex-col gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex p-1 rounded-lg bg-[#060911] border border-white/10">
+                {(['sortie', 'endless', 'canyon_strike'] as const).map((m) => {
+                  const active = activeHangarMode === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => onHangarModeChange(m)}
+                      className={`relative h-9 px-3.5 text-xs sm:text-sm font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                        active ? 'text-[#0B0F19]' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="hangar-mode-pill"
+                          transition={TACTILE_SPRING}
+                          className="absolute inset-0 rounded-md bg-gradient-to-r from-[#F6B868] to-[#E88A72]"
+                        />
+                      )}
+                      <span className="relative z-10">
+                        {m === 'sortie'
+                          ? '8-Sector Sortie'
+                          : m === 'endless'
+                            ? 'Endless Survival'
+                            : 'Canyon Strike 3v3'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeHangarMode === 'canyon_strike' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex p-0.5 rounded-lg bg-[#060911] border border-white/10 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => onStrikeTeamChange('attackers')}
+                      className={`px-2.5 h-8 rounded-md transition cursor-pointer ${
+                        strikeTeam === 'attackers'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Attackers
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onStrikeTeamChange('defenders')}
+                      className={`px-2.5 h-8 rounded-md transition cursor-pointer ${
+                        strikeTeam === 'defenders'
+                          ? 'bg-sky-400 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Defenders
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={strikeRoomCode}
+                    onChange={(e) =>
+                      onStrikeRoomCodeChange(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+                    }
+                    placeholder="Room 4-6 (opt)"
+                    aria-label="Optional squad room code"
+                    className="h-9 w-36 px-2.5 rounded-lg bg-[#060911] border border-white/12 text-xs font-mono uppercase text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#F6B868]"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="text-xs text-slate-300 leading-snug">
-              {mode === 'sortie' ? (
-                <span>Breach Command Bunkers, earn Sector Medals, defeat the Sector 8 Fortress.</span>
-              ) : (
+              {activeHangarMode === 'sortie' ? (
                 <span>
-                  Survive escalating waves & Dreadnoughts · Best:{' '}
+                  Breach Command Bunkers &amp; Sector 8 Fortress ·{' '}
+                  <strong className="font-mono text-[#F6B868] inline-flex items-center gap-0.5">
+                    <Star className="w-3 h-3 fill-current" />
+                    Ace {getSortieAceTarget('sortie', false).toLocaleString()}
+                  </strong>
+                </span>
+              ) : activeHangarMode === 'endless' ? (
+                <span>
+                  Escalate through Dreadnought waves · Best:{' '}
                   <strong className="font-mono text-[#F6B868]">
                     {progression.bestEndlessDistance.toLocaleString()}m (S{progression.bestEndlessSector})
+                  </strong>
+                </span>
+              ) : (
+                <span>
+                  First-to-7 Tactical 3v3 CAS · Plant/Defuse Sites A &amp; B · CS Buy Economy ·{' '}
+                  <strong className="font-mono text-emerald-300">
+                    {strikeMastery.matchesWon}W · {strikeMastery.totalKills} Kills
                   </strong>
                 </span>
               )}
             </div>
           </div>
 
-          <motion.button
-            type="button"
-            onClick={onLaunch}
-            whileHover={{ scale: 1.03, y: -1 }}
-            whileTap={{ scale: 0.96 }}
-            transition={TACTILE_SPRING}
-            className="h-12 px-8 inline-flex items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-[#F6B868] via-[#F2A66B] to-[#E88274] hover:brightness-110 text-[#0B0F19] font-display text-2xl font-bold tracking-wide cursor-pointer whitespace-nowrap shadow-[0_10px_28px_rgba(246,184,104,0.36)] focus-visible:outline-2 focus-visible:outline-white"
-          >
-            <Play className="w-5 h-5 fill-current" aria-hidden="true" />
-            <span>Launch Sortie</span>
-          </motion.button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {activeHangarMode !== 'canyon_strike' && (
+              <button
+                type="button"
+                disabled={dailyState.attemptsUsed >= dailyState.maxAttempts}
+                onClick={onLaunchDaily}
+                title={`Daily Seeded Sortie (${dailyState.dateKey}) · ${Math.max(
+                  0,
+                  dailyState.maxAttempts - dailyState.attemptsUsed
+                )} tries left · 7-day forgiving streak`}
+                className={`h-12 px-3.5 rounded-xl border text-left flex flex-col justify-center transition-colors whitespace-nowrap ${
+                  dailyState.attemptsUsed >= dailyState.maxAttempts
+                    ? 'bg-white/[0.03] border-white/10 text-slate-500 cursor-not-allowed'
+                    : 'bg-[#121A2B]/90 hover:bg-[#1A253D] border-sky-400/50 text-sky-200 cursor-pointer'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                  <Calendar className="w-3 h-3" />
+                  Daily Sortie
+                  {dailyState.streakDays > 0 && (
+                    <span className="text-amber-300 ml-1">· {dailyState.streakDays}d</span>
+                  )}
+                </span>
+                <span className="font-mono text-[10px] text-slate-300">
+                  {dailyState.attemptsUsed >= dailyState.maxAttempts
+                    ? `Best ${dailyState.bestScore.toLocaleString()} · Done`
+                    : `${dailyState.maxAttempts - dailyState.attemptsUsed}/${dailyState.maxAttempts} tries · Seed #${dailyState.seed % 10000}`}
+                </span>
+              </button>
+            )}
+
+            <motion.button
+              type="button"
+              onClick={onLaunch}
+              whileHover={{ scale: 1.03, y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={TACTILE_SPRING}
+              className="h-12 px-7 inline-flex items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-[#F6B868] via-[#F2A66B] to-[#E88274] hover:brightness-110 text-[#0B0F19] font-display text-2xl font-bold tracking-wide cursor-pointer whitespace-nowrap shadow-[0_10px_28px_rgba(246,184,104,0.36)] focus-visible:outline-2 focus-visible:outline-white"
+            >
+              <Play className="w-5 h-5 fill-current" aria-hidden="true" />
+              <span>
+                {activeHangarMode === 'canyon_strike' ? 'Launch 3v3 Strike' : 'Launch Sortie'}
+              </span>
+            </motion.button>
+          </div>
         </div>
       </footer>
 
@@ -586,6 +702,46 @@ export function BriefingScreen({
                       })}
                     </div>
                   </section>
+                  {/* Canyon Strike 3v3 Fuselage Kill-Mark Stencils */}
+                  <section className="flex flex-col gap-2.5">
+                    <h3 className="font-mono text-[11px] uppercase tracking-wider text-amber-300">
+                      Canyon Strike 3v3 · Kill-Mark Stencils
+                    </h3>
+                    <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3.5 space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-mono text-slate-300">
+                        <div>Matches Won: {strikeMastery.matchesWon}</div>
+                        <div>Total Kills: {strikeMastery.totalKills}</div>
+                        <div>Rail Snipes: {strikeMastery.railSnipes}/3</div>
+                        <div>Airbrake Crits: {strikeMastery.airbrakeOneBursts}/5</div>
+                        <div>Ninja Defuses: {strikeMastery.ninjaDefuses}/1</div>
+                        <div>1vX Clutches: {strikeMastery.clutchesWon}/1</div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/10">
+                        {[
+                          'Rail Sniper Ace',
+                          'Snap-Turn Marksman',
+                          'Ghost Defuser',
+                          '1vX Clutch Star',
+                          'Canyon Strike Victor',
+                        ].map((stencil) => {
+                          const unlocked = strikeMastery.unlockedStencils.includes(stencil);
+                          return (
+                            <span
+                              key={stencil}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                                unlocked
+                                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                                  : 'bg-white/[0.02] border-white/10 text-slate-500'
+                              }`}
+                            >
+                              {unlocked ? '★ ' : '· '}
+                              {stencil}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </section>
                 </>
               )}
 
@@ -688,6 +844,26 @@ export function BriefingScreen({
                       Focus · Fever EMP Detonation.
                     </p>
                   </section>
+                  <section className="flex flex-col gap-2 text-slate-300 leading-relaxed">
+                    <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#F6B868]">
+                      Canyon Strike 3v3 Tactical Rules
+                    </h3>
+                    <p>
+                      <strong className="text-white">Sites A &amp; B Plant/Defuse:</strong> Hold{' '}
+                      <span className="font-mono text-amber-300">Shift</span> inside a site ring to
+                      arm (3.5s, or 1.5s if friendly infantry secured the perimeter) or defuse
+                      (5.0s, or 2.5s with EOD Decryptor).
+                    </p>
+                    <p>
+                      <strong className="text-white">CS Buy Menu &amp; Utility:</strong> Press{' '}
+                      <span className="font-mono text-amber-300">B</span> during the 12s buy phase.
+                      Use <span className="font-mono text-amber-300">Q</span> Chaff Cloud,{' '}
+                      <span className="font-mono text-amber-300">R</span> Solar EMP Flash,{' '}
+                      <span className="font-mono text-amber-300">F</span> Napalm Mk-82, and{' '}
+                      <span className="font-mono text-amber-300">E</span> to assume control of an
+                      alive AI wingman if downed.
+                    </p>
+                  </section>
                 </div>
               )}
 
@@ -758,9 +934,39 @@ export function BriefingScreen({
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
                       <div>
+                        <div className="font-semibold text-white">Touch Control Style</div>
+                        <div className="text-[11px] text-slate-400">
+                          One-Thumb drag + auto-fire or dual virtual stick
+                        </div>
+                      </div>
+                      <div className="inline-flex rounded-lg bg-[#060911] border border-white/10 p-0.5">
+                        {(
+                          [
+                            ['one_thumb', '1-Thumb'],
+                            ['two_thumb', '2-Thumb'],
+                          ] as Array<[TouchScheme, string]>
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            onClick={() => onUpdateSettings({ touchScheme: value })}
+                            className={`px-2.5 h-7 rounded-md font-semibold cursor-pointer ${
+                              settings.touchScheme === value
+                                ? 'bg-[#F6B868] text-[#0B0F19]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
+                      <div>
                         <div className="font-semibold text-white">Touch Handedness</div>
                         <div className="text-[11px] text-slate-400">
-                          Choose flight stick side on touchscreens
+                          Choose flight stick &amp; action button side
                         </div>
                       </div>
                       <div className="inline-flex rounded-lg bg-[#060911] border border-white/10 p-0.5">
@@ -793,7 +999,7 @@ export function BriefingScreen({
                     className="flex items-center justify-between rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 px-4 py-3 cursor-pointer"
                   >
                     <div className="text-left">
-                      <div className="font-semibold text-white">Reduced Motion & Shake</div>
+                      <div className="font-semibold text-white">Reduced Motion &amp; Shake</div>
                       <div className="text-[11px] text-slate-400">
                         Softens camera shake and hangar hover motion
                       </div>
@@ -804,6 +1010,46 @@ export function BriefingScreen({
                       }`}
                     >
                       {settings.reducedMotion ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ reduceFlashes: !settings.reduceFlashes })}
+                    className="flex items-center justify-between rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 px-4 py-3 cursor-pointer"
+                  >
+                    <div className="text-left">
+                      <div className="font-semibold text-white">Reduce Screen Flashes</div>
+                      <div className="text-[11px] text-slate-400">
+                        Dims impact, Fever, and EMP brightness spikes
+                      </div>
+                    </div>
+                    <span
+                      className={`font-mono font-bold ${
+                        settings.reduceFlashes ? 'text-emerald-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {settings.reduceFlashes ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ showSubtitles: !settings.showSubtitles })}
+                    className="flex items-center justify-between rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/10 px-4 py-3 cursor-pointer"
+                  >
+                    <div className="text-left">
+                      <div className="font-semibold text-white">Audio Callout Subtitles</div>
+                      <div className="text-[11px] text-slate-400">
+                        Displays tactical warnings &amp; Overdrive cues as captions
+                      </div>
+                    </div>
+                    <span
+                      className={`font-mono font-bold ${
+                        settings.showSubtitles ? 'text-emerald-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {settings.showSubtitles ? 'ON' : 'OFF'}
                     </span>
                   </button>
 
