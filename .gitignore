@@ -1,4 +1,9 @@
 node_modules/
+.next/
+out/
+bin/
+next-env.d.ts
+tsconfig.tsbuildinfo
 build/
 dist/
 coverage/

@@ -1,3 +1,5 @@
+'use client';
+
 import {
   Crosshair,
   Keyboard,
@@ -15,7 +17,7 @@ import { LeaderboardEntry, PilotProfileData } from '../game/ranking';
 import { GameMode, SCORING } from '../game/types';
 import { LeaderboardPanel } from './LeaderboardPanel';
 
-const HERO_IMAGE_URL = '/src/assets/images/warthog_briefing_hero_1797329921314.jpg';
+const HERO_IMAGE_URL = '/assets/images/warthog_briefing_hero_1797329921314.jpg';
 const STEALTH_JET_VIDEO_URL = '/assets/aistudio/m2-res_1920p_0e4e24fb.mp4';
 
 interface BriefingScreenProps {

@@ -1,3 +1,5 @@
+'use client';
+
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BriefingScreen } from './components/BriefingScreen';

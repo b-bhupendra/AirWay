@@ -15,6 +15,7 @@ const DEFAULT_RECORDS: StoredRecords = {
 };
 
 function readRecords(): StoredRecords {
+  if (typeof window === 'undefined') return { ...DEFAULT_RECORDS };
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_RECORDS };
@@ -30,6 +31,7 @@ function readRecords(): StoredRecords {
 }
 
 function writeRecords(records: StoredRecords): void {
+  if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
   } catch {

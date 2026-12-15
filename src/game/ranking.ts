@@ -75,13 +75,15 @@ export function sanitizeCallsign(raw: string, fallback = 'WARTHOG'): string {
 }
 
 export function deriveDefaultCallsign(user: User | null): string {
-  try {
-    const saved = window.localStorage.getItem(CALLSIGN_STORAGE_KEY);
-    if (saved && saved.trim().length >= 2) {
-      return sanitizeCallsign(saved);
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = window.localStorage.getItem(CALLSIGN_STORAGE_KEY);
+      if (saved && saved.trim().length >= 2) {
+        return sanitizeCallsign(saved);
+      }
+    } catch {
+      // Ignore storage issues
     }
-  } catch {
-    // Ignore storage issues
   }
   if (user?.displayName) {
     const firstPart = user.displayName.split(' ')[0] || user.displayName;
@@ -91,6 +93,7 @@ export function deriveDefaultCallsign(user: User | null): string {
 }
 
 export function saveLocalCallsign(callsign: string): void {
+  if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(CALLSIGN_STORAGE_KEY, sanitizeCallsign(callsign));
   } catch {
