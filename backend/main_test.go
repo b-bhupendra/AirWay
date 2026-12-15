@@ -108,7 +108,7 @@ func TestAuthoritativeSortieEvaluationAndLeaderboard(t *testing.T) {
 			FriendlyFireCount:   0,
 			BulletsFired:        400,
 			ElapsedSeconds:      120,
-			SurvivingFriendlies: 24,
+			SurvivingFriendlies: 26,
 			SectorsCleared:      8,
 		},
 	}
