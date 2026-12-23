@@ -42,6 +42,8 @@ import {
   TouchScheme,
 } from '../game/types';
 import { CanyonStrikeMastery, StrikeTeam } from '../game/canyonStrike/types';
+import { SkyDuelEncounter } from '../game/skyDuel/types';
+import { UnifiedBestRecord } from '../game/unifiedOp';
 import type { HangarCameraPreset, HangarHotspotId } from './BriefingHangarCanvas';
 import { LeaderboardPanel } from './LeaderboardPanel';
 
@@ -60,7 +62,7 @@ const BriefingHangarCanvas = dynamic(
 );
 
 export type HangarDrawerTab = 'loadout' | 'rankings' | 'intel' | 'settings' | null;
-export type HangarMode = GameMode | 'canyon_strike';
+export type HangarMode = GameMode | 'canyon_strike' | 'sky_duel' | 'unified';
 
 interface BriefingScreenProps {
   mode: GameMode;
@@ -68,6 +70,9 @@ interface BriefingScreenProps {
   strikeTeam: StrikeTeam;
   strikeRoomCode: string;
   strikeMastery: CanyonStrikeMastery;
+  skyEncounter: SkyDuelEncounter;
+  skyBestSplashes: number;
+  unifiedBest: UnifiedBestRecord;
   highScore: number;
   muted: boolean;
   settings: GameSettings;
@@ -84,6 +89,7 @@ interface BriefingScreenProps {
   onHangarModeChange: (mode: HangarMode) => void;
   onStrikeTeamChange: (team: StrikeTeam) => void;
   onStrikeRoomCodeChange: (code: string) => void;
+  onSkyEncounterChange: (encounter: SkyDuelEncounter) => void;
   onToggleMute: () => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onLaunch: () => void;
@@ -105,6 +111,9 @@ export function BriefingScreen({
   strikeTeam,
   strikeRoomCode,
   strikeMastery,
+  skyEncounter,
+  skyBestSplashes,
+  unifiedBest,
   highScore,
   muted,
   settings,
@@ -121,6 +130,7 @@ export function BriefingScreen({
   onHangarModeChange,
   onStrikeTeamChange,
   onStrikeRoomCodeChange,
+  onSkyEncounterChange,
   onToggleMute,
   onUpdateSettings,
   onLaunch,
@@ -353,15 +363,15 @@ export function BriefingScreen({
         <div className="pointer-events-auto rounded-2xl bg-[#0B0F19]/90 border border-white/12 px-4 py-3 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 shadow-2xl">
           <div className="flex flex-col gap-2 min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
-              <div className="inline-flex p-1 rounded-lg bg-[#060911] border border-white/10">
-                {(['sortie', 'endless', 'canyon_strike'] as const).map((m) => {
+              <div className="inline-flex flex-wrap p-1 rounded-lg bg-[#060911] border border-white/10 gap-0.5">
+                {(['unified', 'sortie', 'endless', 'canyon_strike', 'sky_duel'] as const).map((m) => {
                   const active = activeHangarMode === m;
                   return (
                     <button
                       key={m}
                       type="button"
                       onClick={() => onHangarModeChange(m)}
-                      className={`relative h-9 px-3.5 text-xs sm:text-sm font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`relative h-9 px-3 text-xs sm:text-sm font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                         active ? 'text-[#0B0F19]' : 'text-slate-300 hover:text-white'
                       }`}
                     >
@@ -373,11 +383,15 @@ export function BriefingScreen({
                         />
                       )}
                       <span className="relative z-10">
-                        {m === 'sortie'
-                          ? '8-Sector Sortie'
-                          : m === 'endless'
-                            ? 'Endless Survival'
-                            : 'Canyon Strike 3v3'}
+                        {m === 'unified'
+                          ? 'Unified Op'
+                          : m === 'sortie'
+                            ? '8-Sector Sortie'
+                            : m === 'endless'
+                              ? 'Endless'
+                              : m === 'canyon_strike'
+                                ? 'Canyon Strike 3v3'
+                                : 'Sky Duel 3D'}
                       </span>
                     </button>
                   );
@@ -423,10 +437,48 @@ export function BriefingScreen({
                   />
                 </div>
               )}
+
+              {activeHangarMode === 'sky_duel' && (
+                <div className="inline-flex p-0.5 rounded-lg bg-[#060911] border border-white/10 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => onSkyEncounterChange('dogfight')}
+                    className={`px-2.5 h-8 rounded-md transition cursor-pointer ${
+                      skyEncounter === 'dogfight'
+                        ? 'bg-[#42F5C5] text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Dogfight
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSkyEncounterChange('fortress')}
+                    className={`px-2.5 h-8 rounded-md transition cursor-pointer ${
+                      skyEncounter === 'fortress'
+                        ? 'bg-red-500 text-white'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Fortress Boss
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="text-xs text-slate-300 leading-snug">
-              {activeHangarMode === 'sortie' ? (
+              {activeHangarMode === 'unified' ? (
+                <span>
+                  <strong className="text-[#F6B868]">OP OBSIDIAN:</strong> I Breach → II Strike 3v3 → III Dogfight → IV Fortress Boss ·{' '}
+                  <strong className="font-mono text-[#42F5C5]">
+                    {unifiedBest.bestRank ? `Rank ${unifiedBest.bestRank} · ` : ''}
+                    Best {unifiedBest.bestScore.toLocaleString()}
+                  </strong>
+                  {unifiedBest.opsCompleted > 0 && (
+                    <span className="text-emerald-300 font-mono"> · {unifiedBest.opsCompleted} Won</span>
+                  )}
+                </span>
+              ) : activeHangarMode === 'sortie' ? (
                 <span>
                   Breach Command Bunkers &amp; Sector 8 Fortress ·{' '}
                   <strong className="font-mono text-[#F6B868] inline-flex items-center gap-0.5">
@@ -441,11 +493,18 @@ export function BriefingScreen({
                     {progression.bestEndlessDistance.toLocaleString()}m (S{progression.bestEndlessSector})
                   </strong>
                 </span>
-              ) : (
+              ) : activeHangarMode === 'canyon_strike' ? (
                 <span>
                   First-to-7 Tactical 3v3 CAS · Plant/Defuse Sites A &amp; B · CS Buy Economy ·{' '}
                   <strong className="font-mono text-emerald-300">
                     {strikeMastery.matchesWon}W · {strikeMastery.totalKills} Kills
+                  </strong>
+                </span>
+              ) : (
+                <span>
+                  TS/SCI Aerial Ops · {skyEncounter === 'fortress' ? 'OBSIDIAN-7 SWBM Fortress Assault' : 'High-G Coastal Dogfight & Wave 2 Fortress'} · Best:{' '}
+                  <strong className="font-mono text-[#42F5C5]">
+                    {skyBestSplashes} Splashes
                   </strong>
                 </span>
               )}
@@ -453,7 +512,9 @@ export function BriefingScreen({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {activeHangarMode !== 'canyon_strike' && (
+            {activeHangarMode !== 'canyon_strike' &&
+              activeHangarMode !== 'sky_duel' &&
+              activeHangarMode !== 'unified' && (
               <button
                 type="button"
                 disabled={dailyState.attemptsUsed >= dailyState.maxAttempts}
@@ -493,7 +554,13 @@ export function BriefingScreen({
             >
               <Play className="w-5 h-5 fill-current" aria-hidden="true" />
               <span>
-                {activeHangarMode === 'canyon_strike' ? 'Launch 3v3 Strike' : 'Launch Sortie'}
+                {activeHangarMode === 'unified'
+                  ? 'Launch Unified Op'
+                  : activeHangarMode === 'canyon_strike'
+                    ? 'Launch 3v3 Strike'
+                    : activeHangarMode === 'sky_duel'
+                      ? 'Launch Sky Duel'
+                      : 'Launch Sortie'}
               </span>
             </motion.button>
           </div>

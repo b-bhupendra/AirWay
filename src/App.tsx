@@ -9,8 +9,14 @@ import { CanyonStrikeBuyModal } from './components/CanyonStrikeBuyModal';
 import { CanyonStrikeHud } from './components/CanyonStrikeHud';
 import { DebriefScreen } from './components/DebriefScreen';
 import { PauseModal } from './components/PauseModal';
+import { SkyDuelHud } from './components/SkyDuelHud';
 import { TacticalHud } from './components/TacticalHud';
 import { TouchControlsOverlay } from './components/TouchControlsOverlay';
+import {
+  UnifiedAarModal,
+  UnifiedPhaseRibbon,
+  UnifiedTransitionCard,
+} from './components/UnifiedOpHud';
 import { UpgradeDraftModal } from './components/UpgradeDraftModal';
 import { auth, googleProvider } from './firebase';
 import { SoundEngine } from './game/audio';
@@ -22,6 +28,23 @@ import {
   RadioCommandId,
   StrikeTeam,
 } from './game/canyonStrike/types';
+import { SkyDuel3DEngine } from './game/skyDuel/SkyDuel3DEngine';
+import {
+  loadSkyDuelBestSplashes,
+  SkyDuelEncounter,
+  SkyDuelHudSnapshot,
+} from './game/skyDuel/types';
+import {
+  computeUnifiedRank,
+  computeWarChestCredits,
+  createInitialUnifiedOpState,
+  loadUnifiedBest,
+  saveUnifiedBest,
+  UNIFIED_BREACH_BUNKER_TARGET,
+  UNIFIED_STRIKE_ROUNDS_TO_WIN,
+  UnifiedBestRecord,
+  UnifiedOpState,
+} from './game/unifiedOp';
 import { Warthog3DEngine } from './game/engine3d';
 import { startVerifiedSortieSession } from './game/goClient';
 import {
@@ -203,7 +226,7 @@ export default function App() {
   const [rankError, setRankError] = useState<string | null>(null);
 
   // Canyon Strike 3v3 Tactical Mode State
-  const [hangarMode, setHangarMode] = useState<HangarMode>('sortie');
+  const [hangarMode, setHangarMode] = useState<HangarMode>('unified');
   const [strikeActive, setStrikeActive] = useState(false);
   const [strikePaused, setStrikePaused] = useState(false);
   const [strikeTeam, setStrikeTeam] = useState<StrikeTeam>('attackers');
@@ -214,9 +237,25 @@ export default function App() {
     loadCanyonStrikeMastery()
   );
 
+  // Sky Duel 3D + Airborne Fortress Boss Mode State
+  const [skyActive, setSkyActive] = useState(false);
+  const [skyPaused, setSkyPaused] = useState(false);
+  const [skyEncounter, setSkyEncounter] = useState<SkyDuelEncounter>('dogfight');
+  const [skyHud, setSkyHud] = useState<SkyDuelHudSnapshot | null>(null);
+  const [skyBestSplashes, setSkyBestSplashes] = useState<number>(() => loadSkyDuelBestSplashes());
+
+  // Unified Operation Obsidian (4-Phase Combined Campaign) State
+  const [unifiedOp, setUnifiedOp] = useState<UnifiedOpState | null>(null);
+  const [unifiedBest, setUnifiedBest] = useState<UnifiedBestRecord>(() => loadUnifiedBest());
+  const unifiedOpRef = useRef<UnifiedOpState | null>(null);
+  const unifiedPhaseLockRef = useRef<string | null>(null);
+  unifiedOpRef.current = unifiedOp;
+
   const webglMountRef = useRef<HTMLDivElement | null>(null);
   const strikeMountRef = useRef<HTMLDivElement | null>(null);
   const strikeEngineRef = useRef<CanyonStrike3DEngine | null>(null);
+  const skyMountRef = useRef<HTMLDivElement | null>(null);
+  const skyEngineRef = useRef<SkyDuel3DEngine | null>(null);
   const strikeEventSourceRef = useRef<EventSource | null>(null);
   const strikeClientIdRef = useRef<string>(
     `pilot_${Math.random().toString(36).slice(2, 10)}`
@@ -311,6 +350,7 @@ export default function App() {
       saveGameSettings(next);
       engineRef.current?.applySettings(next);
       strikeEngineRef.current?.applySettings(next);
+      skyEngineRef.current?.applySettings(next);
       return next;
     });
   }, []);
@@ -424,18 +464,145 @@ export default function App() {
     [refreshLeaderboard]
   );
 
+  const finalizeUnifiedOp = useCallback((nextOp: UnifiedOpState) => {
+    const rank = computeUnifiedRank(nextOp);
+    const { record, isNewBest } = saveUnifiedBest(nextOp.totalScore, rank, nextOp.victory);
+    setUnifiedBest(record);
+    setUnifiedOp({
+      ...nextOp,
+      rank,
+      isNewBest,
+      transition: null,
+      gameOver: true,
+    });
+  }, []);
+
   const ensureEngine = useCallback(() => {
     if (!webglMountRef.current || !soundRef.current) return null;
     if (!engineRef.current) {
       engineRef.current = new Warthog3DEngine(webglMountRef.current, soundRef.current, {
         onHudUpdate: (snapshot) => {
           setHud(snapshot);
+          // Unified Operation Phase I (Canyon Breach) -> Phase II (Site Alpha Blitz)
+          const op = unifiedOpRef.current;
+          if (
+            op?.active &&
+            op.phase === 'breach' &&
+            !op.transition &&
+            !op.gameOver &&
+            unifiedPhaseLockRef.current !== 'breach' &&
+            (snapshot.bunkersDestroyed >= UNIFIED_BREACH_BUNKER_TARGET ||
+              snapshot.currentSector >= 2)
+          ) {
+            unifiedPhaseLockRef.current = 'breach';
+            engineRef.current?.stop();
+            const credits = computeWarChestCredits(
+              snapshot.bunkersDestroyed,
+              snapshot.tanksDestroyed,
+              snapshot.enemiesKilled,
+              snapshot.friendliesAlive
+            );
+            const scoreEarned = Math.max(0, Math.round(snapshot.liveScore));
+            setUnifiedOp({
+              ...op,
+              phase: 'strike',
+              totalScore: op.totalScore + scoreEarned,
+              warChestCredits: credits,
+              bunkersDestroyed: snapshot.bunkersDestroyed,
+              tanksDestroyed: snapshot.tanksDestroyed,
+              phaseResults: [
+                ...op.phaseResults,
+                {
+                  phase: 'breach',
+                  title: 'Canyon Breach',
+                  scoreEarned,
+                  won: true,
+                  summary: `${snapshot.bunkersDestroyed} bunkers · ${snapshot.tanksDestroyed} tanks · ${snapshot.friendliesAlive} allies safe`,
+                },
+              ],
+              transition: {
+                fromPhase: 'breach',
+                toPhase: 'strike',
+                headline: 'CORRIDOR BREACHED',
+                dispatch:
+                  'War Chest transferred to Strike Wing. Arm up, seize Sites A & B, and secure launch clearance!',
+                rewardLines: [
+                  `$${credits.toLocaleString()} War Chest Credits`,
+                  `+${scoreEarned.toLocaleString()} Op Score banked`,
+                ],
+                countdownSec: 4.5,
+              },
+            });
+          }
         },
         onUpgradeDraft: (sectorCleared, options) => {
+          const op = unifiedOpRef.current;
+          if (op?.active && op.phase === 'breach') {
+            return;
+          }
           setUpgradeDraft({ sectorCleared, options });
           setGameState('UPGRADE_SELECTION');
         },
         onGameOver: (rawBreakdown) => {
+          // If inside Unified Operation Phase I, conclude or advance cleanly instead of standalone debrief
+          const op = unifiedOpRef.current;
+          if (op?.active && op.phase === 'breach' && !op.gameOver) {
+            if (unifiedPhaseLockRef.current === 'breach') return;
+            unifiedPhaseLockRef.current = 'breach';
+            const scoreEarned = Math.max(0, Math.round(rawBreakdown.finalScore));
+            if (rawBreakdown.outcome === 'MISSION_COMPLETE') {
+              const credits = computeWarChestCredits(
+                rawBreakdown.bunkersDestroyed,
+                rawBreakdown.tanksDestroyed,
+                rawBreakdown.enemiesKilled,
+                rawBreakdown.survivingFriendlies
+              );
+              setUnifiedOp({
+                ...op,
+                phase: 'strike',
+                totalScore: op.totalScore + scoreEarned,
+                warChestCredits: credits,
+                bunkersDestroyed: rawBreakdown.bunkersDestroyed,
+                tanksDestroyed: rawBreakdown.tanksDestroyed,
+                phaseResults: [
+                  ...op.phaseResults,
+                  {
+                    phase: 'breach',
+                    title: 'Canyon Breach',
+                    scoreEarned,
+                    won: true,
+                    summary: `${rawBreakdown.bunkersDestroyed} bunkers · ${rawBreakdown.tanksDestroyed} tanks cleared`,
+                  },
+                ],
+                transition: {
+                  fromPhase: 'breach',
+                  toPhase: 'strike',
+                  headline: 'CORRIDOR BREACHED',
+                  dispatch: 'War Chest transferred to Strike Wing. Take Sites A & B!',
+                  rewardLines: [`$${credits.toLocaleString()} War Chest Credits`],
+                  countdownSec: 4.0,
+                },
+              });
+            } else {
+              finalizeUnifiedOp({
+                ...op,
+                totalScore: op.totalScore + scoreEarned,
+                victory: false,
+                phaseResults: [
+                  ...op.phaseResults,
+                  {
+                    phase: 'breach',
+                    title: 'Canyon Breach',
+                    scoreEarned,
+                    won: false,
+                    summary: rawBreakdown.deathCause ?? 'Aircraft lost in canyon corridor',
+                  },
+                ],
+              });
+            }
+            return;
+          }
+
           const bestCareerScore = Math.max(
             profileRef.current?.bestScore ?? 0,
             rawBreakdown.highScore,
@@ -531,6 +698,7 @@ export default function App() {
       const next = !prev;
       soundRef.current?.setMuted(next);
       strikeEngineRef.current?.setMuted(next);
+      skyEngineRef.current?.setMuted(next);
       saveMutedPreference(next);
       return next;
     });
@@ -574,6 +742,175 @@ export default function App() {
     setGameState('TITLE_MENU');
   }, [disconnectStrikeRoom, strikeRoomCode]);
 
+  const handleExitSkyDuel = useCallback(() => {
+    skyEngineRef.current?.destroy();
+    skyEngineRef.current = null;
+    setSkyActive(false);
+    setSkyPaused(false);
+    setSkyHud(null);
+    setSkyBestSplashes(loadSkyDuelBestSplashes());
+    setGameState('TITLE_MENU');
+  }, []);
+
+  const handleAbortUnifiedOp = useCallback(() => {
+    unifiedPhaseLockRef.current = null;
+    engineRef.current?.stop();
+    disconnectStrikeRoom(strikeRoomCode);
+    strikeEngineRef.current?.destroy();
+    strikeEngineRef.current = null;
+    skyEngineRef.current?.destroy();
+    skyEngineRef.current = null;
+    setStrikeActive(false);
+    setStrikePaused(false);
+    setStrikeBuyOpen(false);
+    setStrikeHud(null);
+    setSkyActive(false);
+    setSkyPaused(false);
+    setSkyHud(null);
+    setUnifiedOp(null);
+    setGameState('TITLE_MENU');
+  }, [disconnectStrikeRoom, strikeRoomCode]);
+
+  const handleDeployUnifiedNextPhase = useCallback(() => {
+    const op = unifiedOpRef.current;
+    if (!op?.transition) return;
+    const target = op.transition.toPhase;
+    setUnifiedOp({ ...op, transition: null });
+    if (target === 'strike') {
+      setStrikePaused(false);
+      setStrikeBuyOpen(false);
+      setStrikeActive(true);
+    } else if (target === 'intercept') {
+      setStrikeActive(false);
+      setStrikePaused(false);
+      setStrikeBuyOpen(false);
+      setStrikeHud(null);
+      setSkyEncounter('dogfight');
+      setSkyPaused(false);
+      setSkyActive(true);
+    }
+  }, []);
+
+  // Auto-countdown for Unified Op Theater Transition Card
+  useEffect(() => {
+    if (!unifiedOp?.transition) return;
+    const id = window.setInterval(() => {
+      const cur = unifiedOpRef.current;
+      if (!cur?.transition) return;
+      const nextSec = cur.transition.countdownSec - 0.25;
+      if (nextSec <= 0) {
+        handleDeployUnifiedNextPhase();
+      } else {
+        setUnifiedOp({
+          ...cur,
+          transition: { ...cur.transition, countdownSec: nextSec },
+        });
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [unifiedOp?.transition?.toPhase, handleDeployUnifiedNextPhase]);
+
+  // Mount & manage Sky Duel 3D + Airborne Fortress Boss Engine
+  useEffect(() => {
+    if (!skyActive || !skyMountRef.current) return;
+    if (!soundRef.current) {
+      soundRef.current = new SoundEngine(muted);
+    }
+
+    const opAtMount = unifiedOpRef.current;
+    const isUnified = Boolean(opAtMount?.active && !opAtMount.gameOver);
+    const campaignBonus = isUnified
+      ? {
+          bonusMissiles: opAtMount?.bonusMissiles ?? 0,
+          bonusFlares: opAtMount?.bonusFlares ?? 0,
+          bonusHp: opAtMount?.bonusHp ?? 0,
+          bonusScore: opAtMount?.totalScore ?? 0,
+        }
+      : undefined;
+
+    const engine = new SkyDuel3DEngine(
+      skyMountRef.current,
+      {
+        onHudUpdate: (snap) => {
+          setSkyHud(snap);
+          const op = unifiedOpRef.current;
+          if (op?.active && !op.gameOver && snap.gameOver && unifiedPhaseLockRef.current !== 'fortress') {
+            unifiedPhaseLockRef.current = 'fortress';
+            const skyScoreEarned = Math.max(0, snap.score - op.totalScore);
+            finalizeUnifiedOp({
+              ...op,
+              totalScore: Math.max(op.totalScore, snap.score),
+              totalSplashes: snap.splashes,
+              victory: snap.victory,
+              phaseResults: [
+                ...op.phaseResults,
+                ...(op.phaseResults.some((r) => r.phase === 'intercept')
+                  ? []
+                  : [
+                      {
+                        phase: 'intercept' as const,
+                        title: 'Coastal Intercept',
+                        scoreEarned: Math.round(skyScoreEarned * 0.35),
+                        won: snap.fortressActive || snap.victory || snap.wave >= 2,
+                        summary: `${snap.splashes} total splashes`,
+                      },
+                    ]),
+                {
+                  phase: 'fortress',
+                  title: 'OBSIDIAN-7',
+                  scoreEarned: Math.round(skyScoreEarned * 0.65),
+                  won: snap.victory,
+                  summary: snap.victory
+                    ? 'Airborne Fortress neutralized'
+                    : 'Shot down over archipelago',
+                },
+              ],
+            });
+          }
+        },
+        onFortressEngaged: () => {
+          const op = unifiedOpRef.current;
+          if (op?.active && op.phase === 'intercept' && !op.gameOver) {
+            setUnifiedOp({
+              ...op,
+              phase: 'fortress',
+              phaseResults: [
+                ...op.phaseResults,
+                {
+                  phase: 'intercept',
+                  title: 'Coastal Intercept',
+                  scoreEarned: 2200,
+                  won: true,
+                  summary: 'Escort wave cleared — OBSIDIAN-7 engaged',
+                },
+              ],
+            });
+          }
+        },
+        onPauseToggle: () => {
+          setSkyPaused((prev) => {
+            const next = !prev;
+            skyEngineRef.current?.setPaused(next);
+            return next;
+          });
+        },
+      },
+      soundRef.current,
+      isUnified ? 'dogfight' : skyEncounter,
+      settingsRef.current,
+      campaignBonus
+    );
+    skyEngineRef.current = engine;
+
+    return () => {
+      engine.destroy();
+      if (skyEngineRef.current === engine) {
+        skyEngineRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skyActive]);
+
   const handleStrikeRadioBroadcast = useCallback(
     (cmd: RadioCommandId) => {
       const clean = strikeRoomCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
@@ -596,6 +933,9 @@ export default function App() {
   useEffect(() => {
     if (!strikeActive || !strikeMountRef.current) return;
 
+    const opAtStrikeMount = unifiedOpRef.current;
+    const isUnifiedStrike = Boolean(opAtStrikeMount?.active && opAtStrikeMount.phase === 'strike');
+
     const engine = new CanyonStrike3DEngine(
       strikeMountRef.current,
       {
@@ -603,6 +943,56 @@ export default function App() {
           setStrikeHud(snap);
           if (snap.phase !== 'BUY') {
             setStrikeBuyOpen(false);
+          }
+          // Unified Operation Phase II (Site Alpha Blitz) -> Phase III (Coastal Intercept)
+          const op = unifiedOpRef.current;
+          if (
+            op?.active &&
+            op.phase === 'strike' &&
+            !op.transition &&
+            !op.gameOver &&
+            snap.phase === 'MATCH_END' &&
+            unifiedPhaseLockRef.current !== 'strike'
+          ) {
+            unifiedPhaseLockRef.current = 'strike';
+            const won = snap.matchWinner === snap.localPlayerTeam;
+            const scoreEarned = won ? 3500 : 1500;
+            const bonusMissiles = won ? 2 : 1;
+            const bonusFlares = won ? 2 : 1;
+            const bonusHp = won ? 30 : 0;
+            setUnifiedOp({
+              ...op,
+              phase: 'intercept',
+              strikeWon: won,
+              totalScore: op.totalScore + scoreEarned,
+              bonusMissiles,
+              bonusFlares,
+              bonusHp,
+              phaseResults: [
+                ...op.phaseResults,
+                {
+                  phase: 'strike',
+                  title: 'Site Alpha Blitz',
+                  scoreEarned,
+                  won,
+                  summary: won
+                    ? `Blitz Victory (${snap.attackersScore}-${snap.defendersScore})`
+                    : `Basin Contested (${snap.attackersScore}-${snap.defendersScore})`,
+                },
+              ],
+              transition: {
+                fromPhase: 'strike',
+                toPhase: 'intercept',
+                headline: won ? 'SITES SECURED' : 'SCRAMBLE INTERCEPT',
+                dispatch: won
+                  ? 'Basin cleared! Rearm complete — launch Coastal Intercept and clear bandit escorts!'
+                  : 'Enemy wing retreating toward coast! Scramble immediately and cut them off!',
+                rewardLines: won
+                  ? ['+2 Bonus Homing Missiles', '+2 Bonus Decoy Flares', '+30 Reinforced Hull HP']
+                  : ['+1 Bonus Homing Missile', '+1 Bonus Decoy Flare'],
+                countdownSec: 4.5,
+              },
+            });
           }
         },
         onBuyToggle: () => {
@@ -625,7 +1015,13 @@ export default function App() {
       },
       callsignRef.current,
       strikeTeam,
-      settingsRef.current
+      settingsRef.current,
+      isUnifiedStrike
+        ? {
+            roundsToWin: UNIFIED_STRIKE_ROUNDS_TO_WIN,
+            startingCredits: opAtStrikeMount?.warChestCredits,
+          }
+        : undefined
     );
     engine.setMuted(muted);
     strikeEngineRef.current = engine;
@@ -703,12 +1099,13 @@ export default function App() {
   const prepareAndLaunch = useCallback(
     (
       isInstantRelaunch: boolean,
-      dailyOpts?: { isDaily: true; dailyDateKey: string; forcedSeed: number }
+      dailyOpts?: { isDaily: true; dailyDateKey: string; forcedSeed: number },
+      forcedMode?: GameMode
     ) => {
       soundRef.current?.unlock();
-      const targetMode: GameMode = dailyOpts ? 'sortie' : gameMode;
-      if (dailyOpts && gameMode !== 'sortie') {
-        setGameMode('sortie');
+      const targetMode: GameMode = forcedMode ?? (dailyOpts ? 'sortie' : gameMode);
+      if (targetMode !== gameMode) {
+        setGameMode(targetMode);
       }
       setUpgradeDraft(null);
       setDebrief(null);
@@ -757,16 +1154,43 @@ export default function App() {
     [computeNextRival, ensureEngine, gameMode]
   );
 
+  const handleLaunchUnifiedOp = useCallback(() => {
+    soundRef.current?.unlock();
+    unifiedPhaseLockRef.current = null;
+    setStrikeActive(false);
+    setStrikePaused(false);
+    setStrikeBuyOpen(false);
+    setStrikeHud(null);
+    setSkyActive(false);
+    setSkyPaused(false);
+    setSkyHud(null);
+    setUnifiedOp(createInitialUnifiedOpState());
+    prepareAndLaunch(false, undefined, 'sortie');
+  }, [prepareAndLaunch]);
+
   const handleLaunchSortie = useCallback(() => {
+    if (hangarMode === 'unified') {
+      handleLaunchUnifiedOp();
+      return;
+    }
     if (hangarMode === 'canyon_strike') {
+      setUnifiedOp(null);
       soundRef.current?.unlock();
       setStrikePaused(false);
       setStrikeBuyOpen(false);
       setStrikeActive(true);
       return;
     }
+    if (hangarMode === 'sky_duel') {
+      setUnifiedOp(null);
+      soundRef.current?.unlock();
+      setSkyPaused(false);
+      setSkyActive(true);
+      return;
+    }
+    setUnifiedOp(null);
     prepareAndLaunch(false);
-  }, [hangarMode, prepareAndLaunch]);
+  }, [hangarMode, handleLaunchUnifiedOp, prepareAndLaunch]);
   const handleLaunchDaily = useCallback(() => {
     const freshDaily = loadDailyState();
     setDailyState(freshDaily);
@@ -808,6 +1232,8 @@ export default function App() {
 
   const handleReturnToMenu = useCallback(
     (openLoadout = false) => {
+      unifiedPhaseLockRef.current = null;
+      setUnifiedOp(null);
       engineRef.current?.stop();
       setUpgradeDraft(null);
       setDebrief(null);
@@ -835,7 +1261,7 @@ export default function App() {
 
   // Global keyboard shortcuts: Pause (Esc/P), Overdrive Choice (1/2/3), & Instant Spacebar Re-Launch!
   useEffect(() => {
-    if (strikeActive) return;
+    if (strikeActive || skyActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (gameState === 'PLAYING') {
@@ -872,26 +1298,31 @@ export default function App() {
     hud.overdriveChoiceActive,
     showFullDebrief,
     strikeActive,
+    skyActive,
   ]);
 
   const showTouchControls =
     !strikeActive &&
+    !skyActive &&
     gameState === 'PLAYING' &&
     (settings.touchControlsMode === 'always' ||
       (settings.touchControlsMode === 'auto' && isTouchDevice));
 
-  const isArenaVisible = !strikeActive && gameState !== 'TITLE_MENU';
+  const isArenaVisible = !strikeActive && !skyActive && gameState !== 'TITLE_MENU';
 
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen w-full bg-[#14191F] text-slate-100 overflow-hidden">
-        {!strikeActive && gameState === 'TITLE_MENU' && (
+        {!strikeActive && !skyActive && gameState === 'TITLE_MENU' && (
           <BriefingScreen
             mode={gameMode}
             activeHangarMode={hangarMode}
             strikeTeam={strikeTeam}
             strikeRoomCode={strikeRoomCode}
             strikeMastery={strikeMastery}
+            skyEncounter={skyEncounter}
+            skyBestSplashes={skyBestSplashes}
+            unifiedBest={unifiedBest}
             highScore={highScore}
             muted={muted}
             settings={settings}
@@ -908,6 +1339,7 @@ export default function App() {
             onHangarModeChange={handleHangarModeChange}
             onStrikeTeamChange={setStrikeTeam}
             onStrikeRoomCodeChange={setStrikeRoomCode}
+            onSkyEncounterChange={setSkyEncounter}
             onToggleMute={handleToggleMute}
             onUpdateSettings={handleUpdateSettings}
             onLaunch={handleLaunchSortie}
@@ -996,6 +1428,100 @@ export default function App() {
               )}
             </AnimatePresence>
           </div>
+        )}
+
+        {/* Sky Duel 3D + Airborne Fortress Boss Viewport */}
+        {skyActive && (
+          <div className="relative h-screen w-screen overflow-hidden bg-[#1E3A5F]">
+            <div
+              ref={skyMountRef}
+              className="absolute inset-0 w-full h-full"
+              aria-label="Sky Duel 3D coastal dogfight and airborne fortress arena"
+            />
+            {skyHud && !(unifiedOp?.active && unifiedOp.gameOver) && (
+              <SkyDuelHud
+                hud={skyHud}
+                muted={muted}
+                onToggleMute={handleToggleMute}
+                onTogglePause={() => {
+                  setSkyPaused((prev) => {
+                    const next = !prev;
+                    skyEngineRef.current?.setPaused(next);
+                    return next;
+                  });
+                }}
+                onToggleGear={() => skyEngineRef.current?.toggleGear()}
+                onToggleCamera={() => skyEngineRef.current?.toggleCameraMode()}
+                onFireMissile={() => skyEngineRef.current?.fireMissile()}
+                onDeployFlares={() => skyEngineRef.current?.deployFlares()}
+                onRestart={(enc) => {
+                  if (unifiedOp?.active) {
+                    handleLaunchUnifiedOp();
+                    return;
+                  }
+                  setSkyEncounter(enc);
+                  setSkyPaused(false);
+                  skyEngineRef.current?.initMatch(enc);
+                }}
+                onReturnHangar={unifiedOp?.active ? handleAbortUnifiedOp : handleExitSkyDuel}
+              />
+            )}
+            <AnimatePresence>
+              {skyPaused && (
+                <PauseModal
+                  key="sky-pause-modal"
+                  muted={muted}
+                  settings={settings}
+                  onUpdateSettings={handleUpdateSettings}
+                  onResume={() => {
+                    setSkyPaused(false);
+                    skyEngineRef.current?.setPaused(false);
+                  }}
+                  onRestart={() => {
+                    if (unifiedOp?.active) {
+                      handleLaunchUnifiedOp();
+                      return;
+                    }
+                    setSkyPaused(false);
+                    skyEngineRef.current?.initMatch(skyEncounter);
+                  }}
+                  onToggleMute={handleToggleMute}
+                  onReturnToMenu={unifiedOp?.active ? handleAbortUnifiedOp : handleExitSkyDuel}
+                />
+              )}
+            </AnimatePresence>
+          </div>
+        )}
+
+        {/* Operation Obsidian Unified Campaign Overlays */}
+        {unifiedOp?.active && !unifiedOp.transition && !unifiedOp.gameOver && (
+          <UnifiedPhaseRibbon
+            op={unifiedOp}
+            phaseObjectiveText={
+              unifiedOp.phase === 'breach'
+                ? `Bunkers ${hud.bunkersDestroyed}/${UNIFIED_BREACH_BUNKER_TARGET} or reach Sector 2`
+                : unifiedOp.phase === 'strike'
+                  ? `First-to-${UNIFIED_STRIKE_ROUNDS_TO_WIN} Blitz (${strikeHud?.attackersScore ?? 0}-${strikeHud?.defendersScore ?? 0})`
+                  : unifiedOp.phase === 'intercept'
+                    ? `Splash escort wave (${skyHud?.banditsAlive ?? 0} left)`
+                    : `Neutralize OBSIDIAN-7 (${skyHud?.fortressSubsystemsAlive ?? 0} sys left)`
+            }
+          />
+        )}
+        {unifiedOp?.active && unifiedOp.transition && (
+          <UnifiedTransitionCard
+            op={unifiedOp}
+            onDeployNow={handleDeployUnifiedNextPhase}
+            onAbort={handleAbortUnifiedOp}
+          />
+        )}
+        {unifiedOp?.active && unifiedOp.gameOver && (
+          <UnifiedAarModal
+            op={unifiedOp}
+            best={unifiedBest}
+            onReplay={handleLaunchUnifiedOp}
+            onReturnHangar={handleAbortUnifiedOp}
+          />
         )}
 
         {/* Full-bleed 2.5D Three.js Battlefield Viewport */}

@@ -190,16 +190,34 @@ export class CanyonStrikeDirector {
     defenders: null,
   };
   private clutchCandidate: { pilotId: string; team: StrikeTeam; againstCount: number } | null = null;
+  public roundsToWin = ROUNDS_TO_WIN;
+  private startingCreditsOverride: number | null = null;
   private pendingRoundWinner: { winner: StrikeTeam; reason: string; rewardCredits: number } | null = null;
 
-  constructor(localCallsign = 'WARTHOG-1', playerTeam: StrikeTeam = 'attackers') {
+  constructor(
+    localCallsign = 'WARTHOG-1',
+    playerTeam: StrikeTeam = 'attackers',
+    matchOptions?: { roundsToWin?: number; startingCredits?: number }
+  ) {
     this.localCallsign = localCallsign;
     this.localPlayerTeam = playerTeam;
     this.mastery = loadCanyonStrikeMastery();
-    this.initMatch(localCallsign, playerTeam);
+    this.initMatch(localCallsign, playerTeam, matchOptions);
   }
 
-  public initMatch(localCallsign: string, playerTeam: StrikeTeam): void {
+  public initMatch(
+    localCallsign: string,
+    playerTeam: StrikeTeam,
+    matchOptions?: { roundsToWin?: number; startingCredits?: number }
+  ): void {
+    this.roundsToWin =
+      typeof matchOptions?.roundsToWin === 'number' && matchOptions.roundsToWin >= 1
+        ? Math.floor(matchOptions.roundsToWin)
+        : ROUNDS_TO_WIN;
+    this.startingCreditsOverride =
+      typeof matchOptions?.startingCredits === 'number'
+        ? Math.max(ECONOMY.START_CREDITS, Math.min(ECONOMY.MAX_CREDITS, Math.round(matchOptions.startingCredits)))
+        : null;
     this.localCallsign = localCallsign || 'WARTHOG-1';
     this.localPlayerTeam = playerTeam;
     this.roundNumber = 1;
@@ -239,7 +257,10 @@ export class CanyonStrikeDirector {
           maxHp: 100,
           shield: 0,
           maxShield: 50,
-          credits: ECONOMY.START_CREDITS,
+          credits:
+            isLocal && this.startingCreditsOverride !== null
+              ? this.startingCreditsOverride
+              : ECONOMY.START_CREDITS,
           weapon: 'gau8_stock',
           hasEodKit: false,
           hasPayload: team === 'attackers' && i === 0,
@@ -439,7 +460,7 @@ export class CanyonStrikeDirector {
 
       // Smart CS economy: save if below $2000 on non-pistol rounds unless final match point
       const isMatchPoint =
-        this.attackersScore === ROUNDS_TO_WIN - 1 || this.defendersScore === ROUNDS_TO_WIN - 1;
+        this.attackersScore === this.roundsToWin - 1 || this.defendersScore === this.roundsToWin - 1;
       const shouldSave = this.roundNumber > 1 && p.credits < 2200 && !isMatchPoint;
       if (shouldSave) {
         if (p.credits >= 650 && p.weapon === 'gau8_stock') {
@@ -768,7 +789,7 @@ export class CanyonStrikeDirector {
       this.phaseTimer -= dt;
       this.updateParticles(dt);
       if (this.phaseTimer <= 0) {
-        if (this.attackersScore >= ROUNDS_TO_WIN || this.defendersScore >= ROUNDS_TO_WIN) {
+        if (this.attackersScore >= this.roundsToWin || this.defendersScore >= this.roundsToWin) {
           this.finishMatch();
         } else {
           this.startRound(this.roundNumber + 1);
@@ -1828,7 +1849,7 @@ export class CanyonStrikeDirector {
 
   private finishMatch(): void {
     this.phase = 'MATCH_END';
-    this.matchWinner = this.attackersScore >= ROUNDS_TO_WIN ? 'attackers' : 'defenders';
+    this.matchWinner = this.attackersScore >= this.roundsToWin ? 'attackers' : 'defenders';
     this.mastery = saveCanyonStrikeMastery({
       ...this.mastery,
       matchesPlayed: this.mastery.matchesPlayed + 1,

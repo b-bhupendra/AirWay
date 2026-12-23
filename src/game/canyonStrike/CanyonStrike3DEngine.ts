@@ -150,11 +150,12 @@ export class CanyonStrike3DEngine {
     callbacks: CanyonStrikeEngineCallbacks,
     callsign = 'WARTHOG-1',
     team: StrikeTeam = 'attackers',
-    settings?: GameSettings
+    settings?: GameSettings,
+    matchOptions?: { roundsToWin?: number; startingCredits?: number }
   ) {
     this.container = container;
     this.callbacks = callbacks;
-    this.director = new CanyonStrikeDirector(callsign, team);
+    this.director = new CanyonStrikeDirector(callsign, team, matchOptions);
 
     if (settings) {
       this.reducedMotion = settings.reducedMotion;
@@ -827,9 +828,13 @@ export class CanyonStrike3DEngine {
   // PUBLIC API FOR REACT SHELL
   // =========================================================================
 
-  public startNewMatch(callsign: string, team: StrikeTeam): void {
+  public startNewMatch(
+    callsign: string,
+    team: StrikeTeam,
+    matchOptions?: { roundsToWin?: number; startingCredits?: number }
+  ): void {
     this.sound.unlock();
-    this.director.initMatch(callsign, team);
+    this.director.initMatch(callsign, team, matchOptions);
     this.callouts = [];
     this.hitStopTimer = 0;
     this.shakeIntensity = 0;
@@ -1646,7 +1651,7 @@ export class CanyonStrike3DEngine {
 
     const snapshot: CanyonStrikeHudSnapshot = {
       roundNumber: this.director.roundNumber,
-      roundsToWin: ROUNDS_TO_WIN,
+      roundsToWin: this.director.roundsToWin,
       attackersScore: this.director.attackersScore,
       defendersScore: this.director.defendersScore,
       phase: this.director.phase,
